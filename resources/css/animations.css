@@ -1,0 +1,60 @@
+/* animations.css */
+@keyframes sunRise {
+    0% {
+      transform: translateY(50%);
+      opacity: 0;
+    }
+    100% {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+  
+  @keyframes moonFall {
+    0% {
+      transform: translateY(-50%);
+      opacity: 0;
+    }
+    100% {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+  
+  .sun-rise {
+    animation: sunRise 0.8s ease-out;
+  }
+  
+  .moon-fall {
+    animation: moonFall 0.8s ease-out;
+  }
+  
+/* Custom hover effect for login icon container */
+.login-icon-container {
+    position: relative;
+    display: inline-block;
+    cursor: pointer;
+    transition: transform 0.3s ease;
+  }
+  
+  .login-icon-container:hover {
+    transform: scale(1.1);
+  }
+  
+  /* Initially, show only the default icon */
+  .login-icon-hover {
+    opacity: 0;
+    position: absolute;
+    top: 0;
+    left: 0;
+    transition: opacity 0.3s ease;
+  }
+  
+  .login-icon-container:hover .login-icon-hover {
+    opacity: 1;
+  }
+  
+  .login-icon-container:hover .login-icon-default {
+    opacity: 0;
+  }
+  

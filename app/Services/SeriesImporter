@@ -1,0 +1,182 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Genre;
+use App\Models\Series;
+use App\Models\Tag;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Str;
+
+class SeriesImporter
+{
+    /**
+     * Upsert a series. $data keys (use what you have):
+     *  - title (required), url (source_url), type, description, image
+     *  - associated_names (string|array)
+     *  - language (string)
+     *  - authors (string|array), artists (string|array)
+     *  - year (int|string), status_in_coo (string)
+     *  - licensed (bool|yes/no string), completely_translated (bool|yes/no string)
+     *  - original_publisher, english_publisher, original_producer, english_producer
+     *  - genres (string|array), tags (string|array)
+     */
+    public function upsert(array $data): Series
+    {
+        $title = trim((string) ($data['title'] ?? ''));
+        if ($title === '') {
+            throw new \InvalidArgumentException('SeriesImporter: title is required.');
+        }
+
+        // Normalize
+        $sourceUrl = trim((string) ($data['url'] ?? ''));
+        $urlHash   = $sourceUrl ? sha1($sourceUrl) : null;
+
+        $payload = [
+            'title'               => $title,
+            'description'         => $this->strOrNull($data['description'] ?? null),
+            'associated_names'    => $this->joinMulti($data['associated_names'] ?? null),
+            'type'                => $this->normalizeType($data['type'] ?? null),
+            'language'            => $this->strOrNull($data['language'] ?? null),
+            'authors'             => $this->arrayOrNull($data['authors'] ?? null),
+            'artists'             => $this->arrayOrNull($data['artists'] ?? null),
+            'year'                => $this->intOrNull($data['year'] ?? null),
+            'status_in_coo'       => $this->strOrNull($data['status_in_coo'] ?? null),
+            'licensed'            => $this->boolOrNull($data['licensed'] ?? null),
+            'completely_translated' => $this->boolOrNull($data['completely_translated'] ?? null),
+            'original_publisher'  => $this->strOrNull($data['original_publisher'] ?? null),
+            'english_publisher'   => $this->strOrNull($data['english_publisher'] ?? null),
+            'original_producer'   => $this->strOrNull($data['original_producer'] ?? null),
+            'english_producer'    => $this->strOrNull($data['english_producer'] ?? null),
+            'source_url'          => $sourceUrl ?: null,
+            'source_url_hash'     => $urlHash,
+        ];
+
+        // Image (keep simple: store as {"url": "..."} if provided)
+        if (!empty($data['image']) && is_string($data['image'])) {
+            $payload['image'] = ['url' => $data['image']];
+        }
+
+        // Find existing by url hash, else slug/title
+        $series = null;
+        if ($urlHash) {
+            $series = Series::where('source_url_hash', $urlHash)->first();
+        }
+        if (!$series) {
+            $series = Series::where('title', $title)->first();
+        }
+
+        if ($series) {
+            $series->fill($payload)->save();
+        } else {
+            $series = Series::create($payload);
+        }
+
+        // Attach genres & tags if provided
+        $this->attachGenres($series, $data['genres'] ?? null);
+        $this->attachTags($series, $data['tags'] ?? null);
+
+        return $series;
+    }
+
+    /* ---------------- helpers ---------------- */
+
+    protected function strOrNull($v): ?string
+    {
+        $v = is_string($v) ? trim($v) : '';
+        return $v !== '' ? $v : null;
+    }
+
+    protected function arrayOrNull($v): ?array
+    {
+        if (is_array($v)) {
+            $out = array_values(array_filter(array_map(fn($x)=>trim((string)$x), $v), fn($x)=>$x!==''));
+            return $out ?: null;
+        }
+        if (is_string($v)) {
+            $arr = preg_split('/[;,|]\s*/', $v) ?: [];
+            $arr = array_values(array_filter(array_map('trim', $arr), fn($x)=>$x!==''));
+            return $arr ?: null;
+        }
+        return null;
+    }
+
+    protected function joinMulti($v): ?string
+    {
+        $arr = $this->arrayOrNull($v);
+        if ($arr) return implode("\n", $arr);
+        if (is_string($v) && trim($v) !== '') return trim($v);
+        return null;
+    }
+
+    protected function intOrNull($v): ?int
+    {
+        if (is_numeric($v)) {
+            $i = (int) $v;
+            return $i > 0 ? $i : null;
+        }
+        return null;
+    }
+
+    protected function boolOrNull($v): ?bool
+    {
+        if (is_bool($v)) return $v;
+        if (is_string($v)) {
+            $t = strtolower(trim($v));
+            if (in_array($t, ['1','true','yes','y'], true)) return true;
+            if (in_array($t, ['0','false','no','n'], true)) return false;
+        }
+        if (is_numeric($v)) return ((int)$v) === 1;
+        return null;
+    }
+
+    protected function normalizeType($t): ?string
+    {
+        if (!$t) return null;
+        $t = strtolower(trim((string)$t));
+        $map = [
+            'webnovel' => 'novel',
+            'lightnovel' => 'novel',
+            'publishednovel' => 'novel',
+            'manhwa' => 'manga',
+            'manhua' => 'manga',
+            'donghua' => 'anime',
+            'aeni' => 'anime',
+        ];
+        return $map[$t] ?? $t;
+    }
+
+    protected function attachGenres(Series $series, $genres): void
+    {
+        $arr = $this->arrayOrNull($genres);
+        if (!$arr) return;
+
+        $ids = [];
+        foreach ($arr as $name) {
+            $name = trim($name);
+            if ($name === '') continue;
+            $slug = Str::slug($name);
+            /** @var Genre $g */
+            $g = Genre::firstOrCreate(['slug'=>$slug], ['name'=>$name]);
+            $ids[] = $g->id;
+        }
+        if ($ids) $series->genres()->syncWithoutDetaching($ids);
+    }
+
+    protected function attachTags(Series $series, $tags): void
+    {
+        $arr = $this->arrayOrNull($tags);
+        if (!$arr) return;
+
+        $ids = [];
+        foreach ($arr as $name) {
+            $name = trim($name);
+            if ($name === '') continue;
+            $slug = Str::slug($name);
+            /** @var Tag $t */
+            $t = Tag::firstOrCreate(['slug'=>$slug], ['name'=>$name]);
+            $ids[] = $t->id;
+        }
+        if ($ids) $series->tags()->syncWithoutDetaching($ids);
+    }
+}
