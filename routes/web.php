@@ -90,9 +90,6 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     Route::post('/releases/{release}/approve',[ReleaseModerationController::class,'approve'])->name('releases.approve');
     Route::post('/releases/{release}/reject', [ReleaseModerationController::class,'reject'])->name('releases.reject');
 
-    // Short external redirect
-    Route::get('/extok/{code}', [ExternalLinkController::class, 'redirect'])->name('extok');
-
     // lookups for async selects
     Route::get('/lookups/series', [\App\Http\Controllers\Admin\LookupController::class, 'series'])->name('admin.lookups.series');
     Route::get('/lookups/groups-by-series', [\App\Http\Controllers\Admin\LookupController::class, 'groupsBySeries'])->name('admin.lookups.groupsBySeries');
@@ -179,6 +176,9 @@ Route::get('/chapters/create/{series}', [ChapterController::class, 'create'])
 Route::post('/chapters', [ChapterController::class, 'store'])
     ->middleware('auth')
     ->name('chapters.store');
+
+// Short external redirect
+Route::get('/extok/{code}', [ExternalLinkController::class, 'redirect'])->name('extok');
 
 /*
    REVIEWS

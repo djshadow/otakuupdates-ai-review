@@ -16,13 +16,11 @@ class ProcessFeedSource implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $sourceId;
-    public ?int $triggeredBy;
 
-    public function __construct(int $sourceId, ?int $triggeredBy = null)
+    public function __construct(int $sourceId)
     {
-        $this->sourceId    = $sourceId;
-        $this->triggeredBy = $triggeredBy;
-        // $this->onQueue('feeds'); // optional
+        $this->sourceId = $sourceId;
+        $this->onQueue('feeds'); // optional: a dedicated queue
     }
 
     public function handle(SourceRunner $runner): void

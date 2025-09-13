@@ -12,13 +12,11 @@ class HomeController extends Controller
 {
     public function index()
     {
-        // Get the latest 4 groups (you can adjust the limit as needed)
-        $groups = Group::orderBy('created_at', 'desc')->limit(4)->get();
+        // Latest groups
+        $groups = Group::orderByDesc('created_at')->limit(4)->get(['id','slug','name','created_at']);
 
-        // Get the latest 8 series (adjust the limit as needed)
-        $series = Series::orderBy('created_at', 'desc')->limit(3)->get();
-
-        // We do the grouping in PHP
+        // Latest series (then split by type in PHP just like before)
+        $series = Series::orderByDesc('created_at')->limit(3)->get(['id','slug','title','type','created_at']);
         $seriesByType = [
             'anime' => $series->whereIn('type', ['anime','donghua','aeni'])->values(),
             'manga' => $series->whereIn('type', ['manga','manhwa','manhua'])->values(),
@@ -26,18 +24,24 @@ class HomeController extends Controller
             'drama' => $series->whereIn('type', ['kdrama','jdrama','cdrama'])->values(),
         ];
 
-        // Get latest 10 chapters (adjust as needed)
-        $chapters = \App\Models\Chapter::with('series')
-        ->orderBy('created_at', 'desc')
-        ->take(10)
-        ->get();
-
+        // Latest chapters with relations (this is the important part)
         $chapters = collect();
         if (Schema::hasTable('chapters')) {
-            $chapters = \App\Models\Chapter::with('series')
-                ->orderBy('created_at', 'desc')
-                ->take(10)
-                ->get();
+            $chapters = \App\Models\Chapter::query()
+                ->with([
+                    'series:id,slug,title',
+                    'group:id,slug,name',
+                ])
+                // Prefer the content date, then created_at as a tie-breaker
+                ->orderByDesc('date')
+                ->orderByDesc('id')
+                ->limit(50) // adjust as you like
+                ->get([
+                    'id','series_id','group_id',
+                    'title','chapter_number',
+                    'url','url_hash',
+                    'date','created_at',
+                ]);
         }
 
         return Inertia::render('Home', [

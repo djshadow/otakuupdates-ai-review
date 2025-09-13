@@ -46,10 +46,10 @@ export default function ChapterTable({ chapters, mode = 'group' }) {
               </td>
               <td className="px-4 py-2">
                 {chapter.url ? (
-                  <a
-                    href={chapter.url}
-                    target="_blank"
-                    rel="nofollow"
+                  <a 
+                    href={`/extok/${chapter.id}`}        /* Use chapter.id or chapter.url_hash as code */
+                    target="_blank" 
+                    rel="nofollow" 
                     className="text-primary text-decoration-underline"
                   >
                     {chapter.title || chapter.chapter_number}

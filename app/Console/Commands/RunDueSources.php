@@ -1,5 +1,7 @@
 <?php
 
+// app/Console/Commands/RunDueSources.php
+
 namespace App\Console\Commands;
 
 use App\Jobs\ProcessFeedSource;
@@ -8,17 +10,18 @@ use Illuminate\Console\Command;
 
 class RunDueSources extends Command
 {
-    protected $signature = 'feeds:run-due {--inline : Run inline instead of queueing}';
+    protected $signature   = 'feeds:run-due {--inline : Run inline instead of queueing}';
     protected $description = 'Run all active feed sources that are due based on their interval';
 
     public function handle(): int
     {
-        $now  = now();
-        $all  = FeedSource::where('active', true)->get();
+        $now = now();
+        $active = FeedSource::where('active', true)->get();
 
-        $due = $all->filter(function ($s) use ($now) {
-            $minutes = max(5, (int)($s->interval ?? 20));
-            return !$s->last_fetched_at || $s->last_fetched_at->lte($now->copy()->subMinutes($minutes));
+        $due = $active->filter(function ($src) use ($now) {
+            $minutes = max(5, (int)($src->interval ?? 20)); // minimum 5 mins
+            return !$src->last_fetched_at
+                || $src->last_fetched_at->lte($now->copy()->subMinutes($minutes));
         });
 
         if ($due->isEmpty()) {
@@ -27,21 +30,17 @@ class RunDueSources extends Command
         }
 
         $inline = (bool)$this->option('inline');
-        $this->info("Running {$due->count()} due source(s) ".($inline ? 'inline' : 'via queue').'…');
+        $this->info("Running {$due->count()} due source(s) ".($inline ? 'inline' : 'via queue').'...');
 
-        $count = 0;
         foreach ($due as $src) {
             if ($inline) {
-                // Inline (useful locally)
                 app(\App\Services\SourceRunner::class)->run($src->id);
             } else {
-                // Queue (recommended in prod)
-                ProcessFeedSource::dispatch($src->id, null);
+                ProcessFeedSource::dispatch($src->id);
             }
-            $count++;
         }
 
-        $this->info("Dispatched/ran {$count} source(s).");
+        $this->info("Dispatched/ran {$due->count()} source(s).");
         return self::SUCCESS;
     }
 }

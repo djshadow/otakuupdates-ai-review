@@ -16,20 +16,49 @@ use Symfony\Component\DomCrawler\Crawler;
 class SourceRunner
 {
     /**
-     * Import items and persist Releases (then Chapters) OR Series.
+     * Run one source (either "releases" or "series").
+     * - rules.max_items:      items per run (default 20)
+     * - rules.desired_total:  series-only, cumulative target across runs
+     * - rules.auto_pause_when_done: set active=false when desired_total is reached
      */
     public function run(int $sourceId): int
     {
         $source = FeedSource::findOrFail($sourceId);
         if (!$source->active) return 0;
 
-        $maxItems = (int) data_get($source->rules, 'max_items', 10);
+        $rules    = (array) ($source->rules ?? []);
+        $maxItems = (int) ($rules['max_items'] ?? 20);
+        if ($maxItems <= 0) $maxItems = 20;
 
+        // SERIES: honor desired_total before doing any work
         if (($source->target ?? 'releases') === 'series') {
-            return $this->runSeries($source, $maxItems);
+            $state        = (array) ($rules['crawl_state'] ?? []);
+            $importedSoFar= (int) ($state['imported_total'] ?? 0);
+            $desiredTotal = (int) ($rules['desired_total'] ?? 0);
+
+            if ($desiredTotal > 0 && $importedSoFar >= $desiredTotal) {
+                if (!empty($rules['auto_pause_when_done'])) {
+                    $source->forceFill(['active' => false])->saveQuietly();
+                }
+                $this->touchLastFetched($source);
+                return 0;
+            }
+
+            $result = $this->runSeries($source, $maxItems);
+
+            // After run, if we hit desired_total, optionally auto-pause
+            $freshRules = (array) ($source->fresh()->rules ?? []);
+            $freshState = (array) ($freshRules['crawl_state'] ?? []);
+            $imported   = (int) ($freshState['imported_total'] ?? 0);
+            $desired    = (int) ($freshRules['desired_total'] ?? 0);
+            if ($desired > 0 && $imported >= $desired && !empty($freshRules['auto_pause_when_done'])) {
+                $source->forceFill(['active' => false])->saveQuietly();
+            }
+
+            return $result;
         }
 
-        // ---------------- releases path (existing) ----------------
+        // ---------------- RELEASES path ----------------
         $items = $source->kind === 'rss'
             ? $this->collectRss($source, $maxItems)
             : $this->collectHtml($source, $maxItems);
@@ -51,8 +80,14 @@ class SourceRunner
                 ]
             );
 
-            try { app(\App\Services\ReleasePublisher::class)->publish($release); } catch (\Throwable $e) {}
+            try {
+                app(\App\Services\ReleasePublisher::class)->publish($release);
+            } catch (\Throwable $e) {
+                // swallow; publish failures shouldn't crash the runner
+            }
+
             $count++;
+            if ($count >= $maxItems) break;
         }
 
         $this->touchLastFetched($source);
@@ -63,48 +98,82 @@ class SourceRunner
      | SERIES PIPELINE (multi-page list -> many details, batching + resume)
      * ===================================================================== */
 
+    /**
+     * Series pipeline:
+     * - obey rules.max_items (items per run) & rules.batch_size (series-only cap)
+     * - obey rules.desired_total cumulative target
+     * - resume using crawl_state.cursor & crawl_state.seen
+     */
     protected function runSeries(FeedSource $source, int $maxItems): int
     {
         $rules   = (array) ($source->rules ?? []);
         $fields  = (array) data_get($rules, 'fields_selectors', []);
-        $rpm     = (int) ($source->rpm ?? 0);
-        $delayMs = $rpm > 0 ? max(0, (int) ceil(60000 / $rpm)) : 0;
 
-        // Batch per run (defaults to 50 if not set; you can set rules.batch_size in UI)
+        $rpm     = (int) ($source->rpm ?? 0);
+        $delayMs = $rpm > 0 ? (int) ceil(60000 / $rpm) : 0;
+
+        // Per-run limits
         $batchSize = (int) data_get($rules, 'batch_size', 50);
         if ($batchSize <= 0) $batchSize = 50;
 
-        // Resume state
-        $state  = (array) data_get($rules, 'crawl_state', []);
-        $cursor = (int) ($state['cursor'] ?? 0);
-        $seen   = (array) ($state['seen'] ?? []); // url-hashes processed
+        // Effective per-run count = min(batch_size, max_items)
+        $perRun = (int) min($batchSize, max(1, $maxItems));
 
-        // 1) collect entries
-        $entries = $this->seriesCollectEntriesPaginated($source, $fields, $rules, max($batchSize * 4, $maxItems ?: 200), $delayMs);
-        if (empty($entries)) return 0;
-
-        $hash = fn($u) => sha1($u); // identity
-
-        // 2) prioritize new items in the top window
-        $topWindow = min($batchSize, count($entries));
-        $topNew = [];
-        for ($i = 0; $i < $topWindow; $i++) {
-            $h = $hash($entries[$i]['url']);
-            if (!isset($seen[$h])) $topNew[] = $entries[$i];
+        // Desired total (cumulative) handling
+        $state         = (array) data_get($rules, 'crawl_state', []);
+        $cursor        = (int) ($state['cursor'] ?? 0);
+        $seen          = (array) ($state['seen'] ?? []);             // set of url-hashes processed
+        $importedSoFar = (int) ($state['imported_total'] ?? 0);
+        $desiredTotal  = (int) ($rules['desired_total'] ?? 0);
+        if ($desiredTotal > 0) {
+            $remaining = max(0, $desiredTotal - $importedSoFar);
+            if ($remaining <= 0) {
+                // already handled by caller, but be safe
+                $this->touchLastFetched($source);
+                return 0;
+            }
+            $perRun = (int) min($perRun, $remaining);
+            if ($perRun <= 0) {
+                $this->touchLastFetched($source);
+                return 0;
+            }
         }
 
-        // 3) fill from cursor if needed
-        $toProcess = $topNew;
+        // 1) Collect a window of entries (listing pages, possibly multiple)
+        $maxFetch = max($perRun * 4, $maxItems ?: 200);  // conservative prefetch
+        $entries  = $this->seriesCollectEntriesPaginated($source, $fields, $rules, $maxFetch, $delayMs);
+        if (empty($entries)) {
+            $this->touchLastFetched($source);
+            return 0;
+        }
+
+        $hash = fn ($url) => sha1($url);
+
+        // 2) Prefer fresh items at the top (window = perRun)
+        $toProcess = [];
+        $topWindow = min($perRun, count($entries));
+        for ($i = 0; $i < $topWindow; $i++) {
+            $h = $hash($entries[$i]['url']);
+            if (!isset($seen[$h])) {
+                $toProcess[] = $entries[$i];
+                if (count($toProcess) >= $perRun) break;
+            }
+        }
+
+        // 3) If still short, fill from cursor
         $processedFromCursor = 0;
-        if (count($toProcess) < $batchSize) {
+        if (count($toProcess) < $perRun) {
             $i = max(0, $cursor);
-            while ($i < count($entries) && count($toProcess) < $batchSize) {
+            while ($i < count($entries) && count($toProcess) < $perRun) {
                 $e = $entries[$i];
                 $h = $hash($e['url']);
                 if (!isset($seen[$h])) {
-                    $dup = false;
-                    foreach ($toProcess as $tp) { if ($tp['url'] === $e['url']) { $dup = true; break; } }
-                    if (!$dup) {
+                    // Avoid duplicates in toProcess
+                    $exists = false;
+                    foreach ($toProcess as $tp) {
+                        if ($tp['url'] === $e['url']) { $exists = true; break; }
+                    }
+                    if (!$exists) {
                         $toProcess[] = $e;
                         $processedFromCursor++;
                     }
@@ -115,39 +184,53 @@ class SourceRunner
 
         if (empty($toProcess)) {
             $this->touchLastFetched($source);
-            return 0;
+            return 0;  // nothing new to process
         }
 
-        // 4) visit details & persist
-        $createdOrUpdated = 0;
-        foreach ($toProcess as $e) {
+        // 4) Visit detail pages & persist Series
+        $succeeded = 0;
+        foreach ($toProcess as $entry) {
             try {
-                $data = $this->seriesScrapeDetail($e['url'], $fields, $rules, $e['title']);
+                $data = $this->seriesScrapeDetail($entry['url'], $fields, $rules, $entry['title']);
+                if ($this->persistSeries($data, $source)) {
+                    $succeeded++;
+                }
+                $seen[$hash($entry['url'])] = 1; // mark processed for this source
             } catch (\Throwable $ex) {
-                continue; // skip on fetch error
+                // skip this entry on failure
             }
 
-            if ($this->persistSeries($data, $source)) $createdOrUpdated++;
-
-            $seen[$hash($e['url'])] = 1;
             if ($delayMs) usleep($delayMs * 1000);
         }
 
-        // 5) update resume state
-        if (empty($topNew) && $processedFromCursor > 0) {
+        // 5) Update resume state
+        if (empty($toProcess) || ($succeeded === 0 && $processedFromCursor > 0)) {
+            // If we had nothing fresh and only scanned from cursor, advance it
             $cursor = min($cursor + $processedFromCursor, max(0, count($entries) - 1));
         }
-        if (count($seen) > 10000) $seen = array_slice($seen, -8000, null, true);
+        if (count($seen) > 10000) {
+            // trim old seen entries to cap memory (keep most recent ~8000)
+            $seen = array_slice($seen, -8000, null, true);
+        }
 
         $rules['crawl_state'] = [
-            'cursor'     => $cursor,
-            'seen'       => $seen,
-            'updated_at' => now()->toIso8601String(),
+            'cursor'        => $cursor,
+            'seen'          => $seen,
+            'updated_at'    => now()->toIso8601String(),
+            'imported_total'=> (int) ($importedSoFar + $succeeded), // cumulative successes
         ];
         $source->forceFill(['rules' => $rules])->saveQuietly();
-
         $this->touchLastFetched($source);
-        return $createdOrUpdated;
+
+        // If target reached now, optionally pause
+        $desiredTotal = (int) ($rules['desired_total'] ?? 0);
+        if ($desiredTotal > 0 && $rules['crawl_state']['imported_total'] >= $desiredTotal) {
+            if (!empty($rules['auto_pause_when_done'])) {
+                $source->forceFill(['active' => false])->saveQuietly();
+            }
+        }
+
+        return $succeeded;
     }
 
     /**
@@ -173,24 +256,30 @@ class SourceRunner
 
         while (!empty($queue) && $page < max(1, $maxPages) && count($collected) < $maxEntries) {
             $url = array_shift($queue);
-            if (!$url || isset($seenPages[$url])) { $page++; continue; }
+            if (!$url || isset($seenPages[$url])) {
+                $page++;
+                continue;
+            }
             $seenPages[$url] = true;
 
             $crawler = $this->fetchCrawler($url, $rules);
+            $foundEntries = $this->extractListEntries($crawler, $url, $fields, $rules, $maxEntries - count($collected));
 
-            $found = $this->extractListEntries($crawler, $url, $fields, $rules, $maxEntries - count($collected));
-            // Guard with include/exclude rules
-            $found = array_values(array_filter($found, fn($e) => $this->urlPassesRules($e['url'] ?? '', $rules)));
+            // include/exclude URL filters
+            $foundEntries = array_values(array_filter($foundEntries, fn ($e) => $this->urlPassesRules($e['url'] ?? '', $rules)));
 
-            foreach ($found as $e) {
+            // merge without duplicates
+            foreach ($foundEntries as $e) {
                 $u = $e['url'];
-                $already = false;
-                foreach ($collected as $c) { if ($c['url'] === $u) { $already = true; break; } }
-                if (!$already) $collected[] = $e;
+                $dup = false;
+                foreach ($collected as $c) { if ($c['url'] === $u) { $dup = true; break; } }
+                if (!$dup) {
+                    $collected[] = $e;
+                }
                 if (count($collected) >= $maxEntries) break;
             }
 
-            // Next page
+            // next page(s)
             if (count($collected) < $maxEntries) {
                 if ($paging === 'selector' && $nextSel) {
                     try {
@@ -201,7 +290,7 @@ class SourceRunner
                         }
                     } catch (\Throwable $e) {}
                 } elseif ($paging === 'template' && $pageTpl) {
-                    $queue[] = $this->absolutize($url, str_replace(['{page}','{i}'], (string)($page + 2), $pageTpl));
+                    $queue[] = $this->absolutize($url, str_replace(['{page}', '{i}'], (string) ($page + 2), $pageTpl));
                 }
             }
 
@@ -214,7 +303,7 @@ class SourceRunner
 
     /**
      * From a listing page, extract entries: ['url' => abs, 'title' => listing text].
-     * Title is ALWAYS taken from the listing node/anchor to preserve exact text.
+     * Title always comes from the listing node/anchor (exact text).
      */
     protected function extractListEntries(
         Crawler $crawler,
@@ -264,7 +353,7 @@ class SourceRunner
                 $crawler->filter($titleSel)->each(function (Crawler $el) use (&$out, $pageUrl, $room, $rules) {
                     if (count($out) >= $room) return;
 
-                    $a = $el->matches('a') ? $el : (function(Crawler $el){
+                    $a = $el->matches('a') ? $el : (function (Crawler $el) {
                         try { return $el->filter('a')->first(); } catch (\Throwable $e) { return null; }
                     })($el);
                     if (!$a || !$a->count()) return;
@@ -287,23 +376,46 @@ class SourceRunner
     }
 
     /**
-     * Scrape details from the detail page, but KEEP the listing title.
+     * Scrape details from the detail page. KEEP the listing title text.
      */
     protected function seriesScrapeDetail(string $detailUrl, array $fields, array $rules = [], ?string $seedTitle = null): array
     {
         $c = $this->fetchCrawler($detailUrl, $rules);
 
         $txt = function (?string $sel) use ($c) {
-            $sel = trim((string)$sel);
+            $sel = trim((string) $sel);
             if ($sel === '') return null;
             try { $n = $c->filter($sel)->first(); return $n->count() ? trim($n->text('')) : null; }
             catch (\Throwable $e) { return null; }
         };
         $all = function (?string $sel) use ($c) {
-            $sel = trim((string)$sel);
+            $sel = trim((string) $sel);
             if ($sel === '') return [];
-            try { return array_values(array_filter($c->filter($sel)->each(fn($n)=>trim($n->text(''))))); }
-            catch (\Throwable $e) { return []; }
+            try { $nodes = $c->filter($sel); } catch (\Throwable $e) { return []; }
+            if ($nodes->count() === 0) return [];
+
+            if ($nodes->count() > 1) {
+                $items = $nodes->each(fn ($n) => trim($n->text('')));
+                return array_values(array_filter($items));
+            }
+
+            $node = $nodes->first();
+            try {
+                $childSelector = 'a, li, .tag, .chip, .badge, .label, .genre, .item, span[itemprop="genre"], span[property="genre"]';
+                $childs = $node->filter($childSelector);
+                if ($childs->count() > 1) {
+                    $items = $childs->each(fn ($n) => trim($n->text('')));
+                    return array_values(array_filter($items));
+                }
+            } catch (\Throwable $e) {}
+
+            $raw = trim($node->text(''));
+            if ($raw === '') return [];
+            $parts = preg_split('/\s*[;,|\/·•]\s*|\R|\s{2,}/u', $raw, -1, PREG_SPLIT_NO_EMPTY);
+            $parts = array_map('trim', $parts);
+            $parts = array_filter($parts, fn ($v) => $v !== '');
+
+            return array_values(array_unique($parts));
         };
         $asBool = function (?string $v) {
             if ($v === null) return null;
@@ -318,10 +430,10 @@ class SourceRunner
 
         // image: selector or "selector@attr"
         $img = null;
-        $imgSel = trim((string)($fields['image'] ?? ''));
+        $imgSel = trim((string) ($fields['image'] ?? ''));
         if ($imgSel !== '') {
             $attr = null; $sel = $imgSel;
-            if (str_contains($imgSel, '@')) { [$sel,$attr] = array_map('trim', explode('@',$imgSel,2)); }
+            if (str_contains($imgSel, '@')) { [$sel, $attr] = array_map('trim', explode('@', $imgSel, 2)); }
             try {
                 $node = $c->filter($sel)->first();
                 if ($node->count()) {
@@ -332,10 +444,8 @@ class SourceRunner
             } catch (\Throwable $e) {}
         }
 
-        // YEAR
-        $year = (int) preg_replace('/\D+/', '', (string)$txt($fields['year'] ?? ''));
+        $year = (int) preg_replace('/\D+/', '', (string) $txt($fields['year'] ?? ''));
 
-        // robust lists
         $authors = $this->explodeAndNormalize($all($fields['authors'] ?? ''));
         if (empty($authors)) $authors = $this->splitTextList($txt($fields['authors'] ?? ''));
 
@@ -371,21 +481,23 @@ class SourceRunner
         ];
     }
 
+    /**
+     * Upsert a Series record + attach genres/tags.
+     * Returns true on success (created or updated).
+     */
     protected function persistSeries(array $data, FeedSource $source): bool
     {
         $normalizedType = $this->normaliseType($data['type'] ?? null, $source->content_type ?? null);
 
-        // arrays coming from scraping:
         $genreNames = (array) ($data['genres'] ?? []);
         $tagNames   = (array) ($data['tags']   ?? []);
 
         $hash = !empty($data['source_url']) ? sha1($data['source_url']) : null;
 
-        // --- FIX: hard-default booleans to 0/1 (never null) ---
-        $licensed = (int) ((bool) ($data['licensed'] ?? false));                 // 0 if missing
+        // Default booleans to 0/1 (never null)
+        $licensed = (int) ((bool) ($data['licensed'] ?? false));
         $completely_translated = (int) ((bool) ($data['completely_translated'] ?? false));
 
-        // Normalize strings (ensure no arrays leak through)
         $title = $this->toStr($data['title'] ?? '(untitled)');
 
         $payload = [
@@ -399,11 +511,8 @@ class SourceRunner
             'artists'               => $this->csv($data['artists'] ?? null),
             'year'                  => $this->sanitizeYear($data['year'] ?? null),
             'status_in_coo'         => $this->toStr($data['status_in_coo'] ?? null),
-
-            // --- FIXED: never null ---
             'licensed'              => $licensed,
             'completely_translated' => $completely_translated,
-
             'original_publisher'    => $this->toStr($data['original_publisher'] ?? null),
             'english_publisher'     => $this->toStr($data['english_publisher'] ?? null),
             'original_producer'     => $this->toStr($data['original_producer'] ?? null),
@@ -413,7 +522,6 @@ class SourceRunner
             'source_url_hash'       => $hash,
         ];
 
-        // Keep the scalar guard; booleans are already 0/1
         $payload = $this->sanitizePayload($payload);
 
         return DB::transaction(function () use ($payload, $hash, $genreNames, $tagNames) {
@@ -437,10 +545,8 @@ class SourceRunner
 
     /* -------------------- Scalars & normalizers -------------------- */
 
-    /** Convert anything to a clean display string (joins arrays, drops noise). */
     protected function toStr($val): ?string
     {
-        // Flatten recursively
         if (is_array($val)) {
             $flat = [];
             $it = new \RecursiveIteratorIterator(new \RecursiveArrayIterator($val));
@@ -448,17 +554,16 @@ class SourceRunner
                 $v = $this->cleanScalarString($v);
                 if ($v !== null) $flat[] = $v;
             }
-            $flat = array_values(array_filter($flat, fn($s) => $s !== ''));
+            $flat = array_values(array_filter($flat, fn ($s) => $s !== ''));
             if (!$flat) return null;
             $s = implode(', ', $flat);
             return $s !== '' ? $s : null;
         }
 
-        if (is_object($val)) $val = (string)$val;
+        if (is_object($val)) $val = (string) $val;
         return $this->cleanScalarString($val);
     }
 
-    /** Accept array OR delimited string; normalize to "a, b, c". */
     protected function csv($val): ?string
     {
         if (is_array($val)) return $this->toStr($val);
@@ -467,13 +572,15 @@ class SourceRunner
         if ($s === null) return null;
 
         $parts = preg_split('/[;,|\/·•]\s*|\R/u', $s) ?: [];
-        $parts = array_map(fn($x) => $this->cleanScalarString($x), $parts);
-        $parts = array_values(array_filter($parts, fn($x) => $x !== null && $x !== '' && !$this->isNoiseToken($x)));
+        $parts = array_map(fn ($x) => $this->cleanScalarString($x), $parts);
+        $parts = array_values(array_filter($parts, fn ($x) => $x !== null && $x !== '' && !$this->isNoiseToken($x)));
 
         return $parts ? implode(', ', $parts) : null;
     }
 
-    /** Ensure payload contains only scalars acceptable by PDO (string|int|null). */
+    /**
+     * Ensure payload contains only scalars acceptable by PDO (string|int|null).
+     */
     protected function sanitizePayload(array $payload): array
     {
         foreach ($payload as $k => $v) {
@@ -481,12 +588,11 @@ class SourceRunner
                 $payload[$k] = $this->sanitizeYear($v);
                 continue;
             }
-            if (in_array($k, ['licensed','completely_translated'], true)) {
-                $payload[$k] = ($v === null) ? null : (int)((bool)$v);
+            if (in_array($k, ['licensed', 'completely_translated'], true)) {
+                $payload[$k] = ($v === null) ? null : (int) ((bool) $v);
                 continue;
             }
 
-            // Force everything else to clean string or null
             $payload[$k] = $this->toStr($v);
         }
 
@@ -498,12 +604,12 @@ class SourceRunner
         if (is_array($v)) {
             $it = new \RecursiveIteratorIterator(new \RecursiveArrayIterator($v));
             foreach ($it as $x) {
-                $n = (int) preg_replace('/\D+/', '', (string)$x);
+                $n = (int) preg_replace('/\D+/', '', (string) $x);
                 if ($n > 0) return $n;
             }
             return null;
         }
-        $n = (int) preg_replace('/\D+/', '', (string)$v);
+        $n = (int) preg_replace('/\D+/', '', (string) $v);
         return $n > 0 ? $n : null;
     }
 
@@ -514,7 +620,7 @@ class SourceRunner
     {
         $ids = [];
         foreach ($names as $name) {
-            $name = trim((string)$name);
+            $name = trim((string) $name);
             if ($name === '' || $this->isNoiseToken($name)) continue;
             if (mb_strlen($name) > 80) continue;
 
@@ -526,7 +632,6 @@ class SourceRunner
         return array_values(array_unique($ids));
     }
 
-    /** Reject obvious boilerplate/placeholder tokens and normalize trivial placeholders. */
     protected function isNoiseToken(string $x): bool
     {
         $t = mb_strtolower(trim($x));
@@ -539,19 +644,16 @@ class SourceRunner
         return false;
     }
 
-    /** Normalize a single scalar-ish value to a string or null and drop placeholders. */
     protected function cleanScalarString($val): ?string
     {
         if ($val === null) return null;
         if (is_array($val) || is_object($val)) return $this->toStr($val);
 
-        $s = trim((string)$val);
+        $s = trim((string) $val);
 
-        // Treat common placeholders as null
         $lower = mb_strtolower($s);
         if ($s === '' || in_array($lower, ['n/a', '?', '—', '-', 'na'], true)) return null;
 
-        // Collapse internal whitespace
         $s = preg_replace('/\s+/u', ' ', $s);
 
         return $this->isNoiseToken($s) ? null : $s;
@@ -577,15 +679,15 @@ class SourceRunner
         foreach ($items as $it) {
             if (count($out) >= $maxItems) break;
 
-            $title = trim((string)($it->title ?? ''));
-            $link  = trim((string)($it->link ?? ($it->guid ?? '')));
-            if ($link === '' && isset($it->link['href'])) $link = trim((string)$it->link['href']);
+            $title = trim((string) ($it->title ?? ''));
+            $link  = trim((string) ($it->link ?? ($it->guid ?? '')));
+            if ($link === '' && isset($it->link['href'])) $link = trim((string) $it->link['href']);
             if ($link === '' || $title === '') continue;
 
-            $dateRaw = (string)($it->pubDate ?? ($it->updated ?? ($it->published ?? '')));
+            $dateRaw = (string) ($it->pubDate ?? ($it->updated ?? ($it->published ?? '')));
             $when    = $this->parseDate($dateRaw);
 
-            $out[] = ['title'=>$title,'url'=>$link,'published_at'=>$when,'raw_date'=>$dateRaw ?: null];
+            $out[] = ['title' => $title, 'url' => $link, 'published_at' => $when, 'raw_date' => $dateRaw ?: null];
         }
 
         return $out;
@@ -625,7 +727,7 @@ class SourceRunner
                     }
                 } catch (\Throwable $e) {}
             } elseif ($paging === 'template' && $pageTpl) {
-                $next = str_replace(['{page}', '{i}'], (string)($page + 2), $pageTpl);
+                $next = str_replace(['{page}', '{i}'], (string) ($page + 2), $pageTpl);
                 $toFetch[] = $this->absolutize($url, $next);
             }
         }
@@ -670,8 +772,10 @@ class SourceRunner
                 $title = trim($a->text(''));
 
                 if (!empty($fields['title'])) {
-                    try { $t = $c->filter($fields['title'])->first(); if ($t->count()) $title = trim($t->text('')) ?: $title; }
-                    catch (\Throwable $e) {}
+                    try {
+                        $t = $c->filter($fields['title'])->first();
+                        if ($t->count()) $title = trim($t->text('')) ?: $title;
+                    } catch (\Throwable $e) {}
                 }
 
                 if ($href === '') return;
@@ -694,7 +798,7 @@ class SourceRunner
                     } catch (\Throwable $e) {}
                 }
 
-                $out[] = ['title'=>$title,'url'=>$href,'published_at'=>$when,'raw_date'=>null];
+                $out[] = ['title' => $title, 'url' => $href, 'published_at' => $when, 'raw_date' => null];
             });
 
             return array_slice($out, 0, $room);
@@ -713,7 +817,7 @@ class SourceRunner
                 if ($href === '') return;
                 $href = $this->absolutize($pageUrl, $href);
 
-                $out[] = ['title'=>$title,'url'=>$href,'published_at'=>null,'raw_date'=>null];
+                $out[] = ['title' => $title, 'url' => $href, 'published_at' => null, 'raw_date' => null];
             });
 
             return array_slice($out, 0, $room);
@@ -738,30 +842,30 @@ class SourceRunner
         if ($val === '' || Str::startsWith($val, ['http://','https://','data:','javascript:'])) return $val;
         if (Str::startsWith($val, '//')) {
             $scheme = parse_url($base, PHP_URL_SCHEME) ?: 'https';
-            return $scheme.':'.$val;
+            return $scheme . ':' . $val;
         }
         $p = parse_url($base);
-        $host = ($p['scheme'] ?? 'https').'://'.($p['host'] ?? '');
-        if (Str::startsWith($val, '/')) return $host.$val;
+        $host = ($p['scheme'] ?? 'https') . '://' . ($p['host'] ?? '');
+        if (Str::startsWith($val, '/')) return $host . $val;
         $path = rtrim(dirname($p['path'] ?? '/'), '/');
-        return $host.$path.'/'.$val;
+        return $host . $path . '/' . $val;
     }
 
     /** Map anything to one of your allowed series types; never null. */
     protected function normaliseType(?string $scraped, ?string $fallbackContentType): string
     {
         $map = [
-            'novel' => 'webnovel', 'webnovel'=>'webnovel',
-            'light'=>'lightnovel', 'lightnovel'=>'lightnovel',
-            'anime'=>'anime', 'manga'=>'manga',
-            'manhua'=>'manhua', 'manhwa'=>'manhwa',
-            'drama'=>'cdrama','kdrama'=>'kdrama','jdrama'=>'jdrama','cdrama'=>'cdrama',
+            'novel' => 'webnovel', 'webnovel' => 'webnovel',
+            'light' => 'lightnovel', 'lightnovel' => 'lightnovel',
+            'anime' => 'anime', 'manga' => 'manga',
+            'manhua' => 'manhua', 'manhwa' => 'manhwa',
+            'drama' => 'cdrama', 'kdrama' => 'kdrama', 'jdrama' => 'jdrama', 'cdrama' => 'cdrama',
         ];
 
-        $cand = preg_replace('/[^a-z]/', '', Str::lower(trim((string)$scraped)));
+        $cand = preg_replace('/[^a-z]/', '', Str::lower(trim((string) $scraped)));
         if (isset($map[$cand])) return $map[$cand];
 
-        $fb = preg_replace('/[^a-z]/', '', Str::lower(trim((string)$fallbackContentType)));
+        $fb = preg_replace('/[^a-z]/', '', Str::lower(trim((string) $fallbackContentType)));
         if (isset($map[$fb])) return $map[$fb];
 
         return 'webnovel';
@@ -777,16 +881,14 @@ class SourceRunner
     }
 
     /**
-     * Split a delimited string into tokens. Handles commas, semicolons, pipes, slashes,
-     * bullets and newlines. Trims and drops empties, short/long noise & boilerplate.
+     * Split a delimited string into tokens. Preserves multi-word tokens.
      */
     protected function splitTextList(?string $s): array
     {
         if ($s === null) return [];
-        $parts = preg_split('/[;,|\/·•]\s*|\R/u', $s) ?: [];
-        $parts = array_map(fn($x) => trim($x), $parts);
-        $parts = array_filter($parts, fn($x) => $x !== '' && !$this->isNoiseToken($x) && mb_strlen($x) <= 80);
-        // De-dup case-insensitively
+        $parts = preg_split('/[;,|\/·•]\s*|\R|\s{2,}/u', $s) ?: [];
+        $parts = array_map(fn ($x) => trim($x), $parts);
+        $parts = array_filter($parts, fn ($x) => $x !== '' && !$this->isNoiseToken($x) && mb_strlen($x) <= 80);
         $uniq = [];
         foreach ($parts as $p) {
             $k = mb_strtolower(preg_replace('/\s+/u', ' ', $p));
@@ -795,16 +897,14 @@ class SourceRunner
         return array_values($uniq);
     }
 
-    /** Split + normalize an array of node texts (each may itself contain delimited lists). */
     protected function explodeAndNormalize(array $nodeTexts): array
     {
         $all = [];
         foreach ($nodeTexts as $t) {
-            $t = trim((string)$t);
+            $t = trim((string) $t);
             if ($t === '' || $this->isNoiseToken($t)) continue;
             foreach ($this->splitTextList($t) as $tok) $all[] = $tok;
         }
-        // De-dup again
         $uniq = [];
         foreach ($all as $p) {
             $k = mb_strtolower(preg_replace('/\s+/u', ' ', $p));
@@ -813,7 +913,6 @@ class SourceRunner
         return array_values($uniq);
     }
 
-    /** Safe slug generator with conservative length. */
     protected function makeSlug(string $title): string
     {
         $slug = Str::slug(mb_substr($title, 0, 140));
@@ -824,13 +923,12 @@ class SourceRunner
     /** Include/exclude regex guard for list URLs. */
     protected function urlPassesRules(string $url, array $rules): bool
     {
-        $include = trim((string)($rules['include'] ?? ''));
-        $exclude = trim((string)($rules['exclude'] ?? ''));
+        $include = trim((string) ($rules['include'] ?? ''));
+        $exclude = trim((string) ($rules['exclude'] ?? ''));
 
-        if ($include !== '' && !@preg_match('~'.$include.'~i', $url)) return false;
-        if ($exclude !== '' &&  @preg_match('~'.$exclude.'~i', $url)) return false;
+        if ($include !== '' && !@preg_match('~' . $include . '~i', $url)) return false;
+        if ($exclude !== '' &&  @preg_match('~' . $exclude . '~i', $url)) return false;
 
         return true;
     }
-
 }

@@ -5,9 +5,14 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 
 class FeedSource extends Model
 {
+    use HasFactory;
+
+    protected $table = 'feed_sources';
+
     protected $fillable = [
         'name','url','kind','target','content_type','selector','interval','active','backfill',
         'paging_mode','next_link_selector','page_url_template','backfill_max_pages','rpm',
