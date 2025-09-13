@@ -12,8 +12,9 @@ class Review extends Model
     protected $fillable = [
         'series_id',
         'user_id',
-        'content',
-        'rating', // if applicable
+        'rating',
+        'progress', // e.g. "v10c1"
+        'body',     // <-- use 'body' to match your migration
     ];
 
     public function series()
@@ -24,5 +25,10 @@ class Review extends Model
     public function user()
     {
         return $this->belongsTo(\App\Models\User::class);
+    }
+
+    public function likes()
+    {
+        return $this->hasMany(ReviewLike::class);
     }
 }

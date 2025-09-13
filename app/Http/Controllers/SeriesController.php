@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Series;
+use App\Models\Review;
+use App\Models\ReviewLike;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
 use Illuminate\Support\Facades\Auth;
+use Inertia\Inertia;
 
 class SeriesController extends Controller
 {
@@ -13,29 +15,27 @@ class SeriesController extends Controller
     {
         $query = Series::query();
 
-        // Only show approved to non-admin or non-owner
-        // if you want everyone to see only approved ones:
+        // Public listing: only approved
         $query->where('approved', true);
 
-        // Searching by title
+        // Search
         if ($search = $request->input('search')) {
             $query->where('title', 'like', "%{$search}%");
         }
 
-        // Filter by type (novel, manga, drama, anime)
+        // Type filter
         if ($type = $request->input('type')) {
             $query->where('type', $type);
         }
 
-        // Sorting by 'popular' using readers count
+        // Sort: popular (readers_count)
         if ($request->input('sort') === 'popular') {
             $query->withCount('readers')->orderBy('readers_count', 'desc');
         }
 
-        // Sorting by rating using average review rating
+        // Sort: rating (avg review rating)
         if ($request->input('sort') === 'rating') {
-            $query->withAvg('reviews', 'rating')
-                  ->orderBy('reviews_avg_rating', 'desc');
+            $query->withAvg('reviews', 'rating')->orderBy('reviews_avg_rating', 'desc');
         }
 
         $series = $query->paginate(20);
@@ -48,7 +48,6 @@ class SeriesController extends Controller
 
     public function approve(Series $series)
     {
-        // Since we're in role:admin, we can do anything
         $series->approved = true;
         $series->save();
 
@@ -70,11 +69,11 @@ class SeriesController extends Controller
         ]);
 
         $series = new Series();
-        $series->user_id = Auth::id();         // store who created this
-        $series->approved = false;            // requires admin approval
-        $series->title = $data['title'];
-        $series->type = $data['type'];
-        $series->description = $data['description'] ?? null;
+        $series->user_id    = Auth::id();
+        $series->approved   = false;
+        $series->title      = $data['title'];
+        $series->type       = $data['type'];
+        $series->description= $data['description'] ?? null;
 
         if (!empty($data['cover_image'])) {
             $path = $request->file('cover_image')->store('covers', 'public');
@@ -86,24 +85,63 @@ class SeriesController extends Controller
         return back()->with('success', 'Series created successfully, pending approval!');
     }
 
-    public function show(Series $series)
+    public function show(Series $series, Request $request)
     {
-        if (\Illuminate\Support\Facades\Auth::id() === $series->user_id) {
-            $series->load(['chapters.group', 'reviews', 'genres', 'tags']);
-        } else {
-            $series->load(['chapters' => function($q) {
-                // Remove the non-existent approved column
-                $q->with('group');
-
-                // If you have a chapters.status column instead, use:
-                // $q->where('status', 'approved')->with('group');
-            }]);
+        // ---- FIX: define $sort once, always ----
+        $sort = $request->query('sort', 'date'); // allowed: 'date' | 'likes'
+        if (!in_array($sort, ['date', 'likes'], true)) {
+            $sort = 'date';
         }
 
-        // Optionally, if your series has additional custom fields (associated_names, image_gallery, etc.)
-        // they should be available as attributes (or via accessors).
+        // Load related data for the page
+        $series->load([
+            'chapters' => function ($q) {
+                // If you have status/approved on chapters, apply here.
+                $q->with('group')->latest('date');
+            },
+            'genres',
+            'tags',
+        ]);
 
-        // Determine the user's reading list status for this series.
+        // Build reviews with like counts and sorting
+        $reviewsQuery = Review::with(['user'])
+            ->withCount('likes')
+            ->where('series_id', $series->id);
+
+        if ($sort === 'likes') {
+            $reviewsQuery->orderByDesc('likes_count')->orderByDesc('created_at');
+        } else {
+            $reviewsQuery->orderByDesc('created_at');
+        }
+
+        $reviews = $reviewsQuery->get();
+
+        // Mark which reviews current user liked
+        $userId = Auth::id();
+        $likedIds = [];
+        if ($userId) {
+            $likedIds = ReviewLike::where('user_id', $userId)
+                ->whereIn('review_id', $reviews->pluck('id'))
+                ->pluck('review_id')
+                ->all();
+        }
+
+        $reviews->transform(function ($r) use ($likedIds) {
+            $r->liked_by_me = in_array($r->id, $likedIds, true);
+            return $r;
+        });
+
+        // Attach sorted/augmented reviews onto the series relation for the frontend
+        $series->setRelation('reviews', $reviews);
+
+        // Compute & expose average rating for the header widget
+        $avg = round((float) $reviews->avg('rating'), 1);
+        $series->setAttribute('avg_rating', $avg);
+        if (empty($series->rating)) {
+            $series->setAttribute('rating', $avg);
+        }
+
+        // Reading list pivot status for this user (if any)
         $userPivotStatus = null;
         if (Auth::check()) {
             $pivot = Auth::user()
@@ -117,8 +155,10 @@ class SeriesController extends Controller
 
         return Inertia::render('Series/Show', [
             'series'          => $series,
-            'chapters'        => $series->chapters, // Alternatively, you can rely on series.chapters
+            'chapters'        => $series->chapters,
             'userPivotStatus' => $userPivotStatus,
+            'sort'            => $sort,  // <-- make available to the page
+            'reviews'         => $reviews,   // <-- IMPORTANT: use the enriched list
         ]);
     }
 
@@ -139,7 +179,7 @@ class SeriesController extends Controller
         ]);
 
         $series->title = $data['title'];
-        $series->type = $data['type'];
+        $series->type  = $data['type'];
         $series->description = $data['description'] ?? $series->description;
 
         if (!empty($data['cover_image'])) {
@@ -149,7 +189,6 @@ class SeriesController extends Controller
 
         $series->save();
 
-        return redirect()->route('series.show', $series->id)
-                         ->with('success', 'Series updated!');
+        return redirect()->route('series.show', $series->id)->with('success', 'Series updated!');
     }
 }

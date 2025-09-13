@@ -8,6 +8,7 @@ use App\Http\Controllers\SeriesController;
 use App\Http\Controllers\GroupController;
 use App\Http\Controllers\ChapterController;
 use App\Http\Controllers\ReviewController;
+use App\Http\Controllers\ReviewLikeController;
 use App\Http\Controllers\ReadingListController;
 use App\Http\Controllers\PortalController;
 use App\Http\Controllers\ProblemController;
@@ -67,22 +68,22 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
 |------------------------------------------------------------------------------
 */
 Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () {
-    Route::get('/sources', [\App\Http\Controllers\Admin\FeedSourceController::class,'index'])->name('sources.index');
-    Route::get('/sources/create', [\App\Http\Controllers\Admin\FeedSourceController::class,'create'])->name('sources.create');
+    Route::get('/sources', [FeedSourceController::class,'index'])->name('sources.index');
+    Route::get('/sources/create', [FeedSourceController::class,'create'])->name('sources.create');
 
     // IMPORTANT: {rssFeed} must match controller type-hint FeedSource $rssFeed
-    Route::get('/sources/{rssFeed}/edit', [\App\Http\Controllers\Admin\FeedSourceController::class,'edit'])->name('sources.edit');
-    Route::post('/sources', [\App\Http\Controllers\Admin\FeedSourceController::class,'store'])->name('sources.store');
-    Route::put('/sources/{rssFeed}', [\App\Http\Controllers\Admin\FeedSourceController::class,'update'])->name('sources.update');
-    Route::delete('/sources/{rssFeed}', [\App\Http\Controllers\Admin\FeedSourceController::class,'destroy'])->name('sources.destroy');
-    Route::post('/sources/{rssFeed}/run', [\App\Http\Controllers\Admin\FeedSourceController::class,'run'])->name('sources.run');
+    Route::get('/sources/{rssFeed}/edit', [FeedSourceController::class,'edit'])->name('sources.edit');
+    Route::post('/sources', [FeedSourceController::class,'store'])->name('sources.store');
+    Route::put('/sources/{rssFeed}', [FeedSourceController::class,'update'])->name('sources.update');
+    Route::delete('/sources/{rssFeed}', [FeedSourceController::class,'destroy'])->name('sources.destroy');
+    Route::post('/sources/{rssFeed}/run', [FeedSourceController::class,'run'])->name('sources.run');
 
     // Items: parameter name must be {source} to bind FeedSource $source in items()
-    Route::get('/sources/{source}/items', [\App\Http\Controllers\Admin\FeedSourceController::class,'items'])->name('sources.items');
+    Route::get('/sources/{source}/items', [FeedSourceController::class,'items'])->name('sources.items');
 
     // Visual preview endpoint stays the same
-    Route::post('/selector/preview', [\App\Http\Controllers\Admin\SelectorPreviewController::class, 'preview'])->name('selector.preview');
-    Route::post('/selector/test', [\App\Http\Controllers\Admin\SelectorPreviewController::class, 'test'])->name('selector.test');
+    Route::post('/selector/preview', [SelectorPreviewController::class, 'preview'])->name('selector.preview');
+    Route::post('/selector/test', [SelectorPreviewController::class, 'test'])->name('selector.test');
 
     // Releases moderation (as you already had)
     Route::get('/releases',           [ReleaseModerationController::class,'index'])->name('releases.index');
@@ -183,9 +184,18 @@ Route::get('/extok/{code}', [ExternalLinkController::class, 'redirect'])->name('
 /*
    REVIEWS
 */
-Route::post('/reviews', [ReviewController::class, 'store'])
-    ->middleware('auth')
-    ->name('reviews.store');
+// REVIEWS
+Route::middleware('auth')->group(function () {
+    Route::post('/reviews', [ReviewController::class, 'store'])
+        ->name('reviews.store');
+    Route::put('/reviews/{review}', [ReviewController::class, 'update'])
+        ->name('reviews.update');
+    Route::delete('/reviews/{review}', [ReviewController::class, 'destroy'])
+        ->name('reviews.destroy');
+    Route::post('/reviews/{review}/like', [ReviewController::class, 'toggleLike'])
+        ->name('reviews.like');
+});
+
 
 /*
    READING LIST

@@ -13,7 +13,6 @@ class Group extends Model
     protected $fillable = [
         'name',
         'slug',
-        'description',
         'website',
         'user_id',
         'approved',
