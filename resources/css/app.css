@@ -1924,3 +1924,97 @@ div.search_result ul a li {
   color: #6c757d;
   margin: 0 0.5rem;
 }
+
+/* --- OK-like spoiler block --- */
+.review-card {
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: #fff;
+}
+.review-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  flex-wrap: wrap;
+  margin-bottom: .5rem;
+}
+.review-meta-left { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.review-actions { display: flex; align-items: center; gap: .35rem; }
+.btn.btn-xs { --bs-btn-padding-y: .2rem; --bs-btn-padding-x: .45rem; --bs-btn-font-size: .75rem; }
+
+/* Smooth typography for TinyMCE content */
+.review-body p { margin: .4rem 0; }
+.review-body ul, .review-body ol { padding-left: 1.15rem; margin: .4rem 0; }
+.review-body blockquote {
+  border-left: 3px solid #e7e7e7; padding-left: .75rem; color: #555;
+}
+
+/* ------- OK-like spoilers (compact) ------- */
+.ok-spoiler {
+  --ok-border: #c2e5f7;
+  --ok-hdr:    #bfe6fa;
+  --ok-body:   #e7faff;
+
+  border: 1px solid var(--ok-border);
+  border-radius: 4px;
+  margin: .6rem 0;
+  overflow: hidden; /* keeps corners neat on mobile */
+}
+
+.ok-spoiler-summary {
+  background: var(--ok-hdr);
+  border-bottom: 1px solid var(--ok-border);
+  padding: .45rem .65rem;
+  font-weight: 700;
+  font-size: .95rem;             /* smaller like OK comments */
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  cursor: pointer;
+  list-style: none;
+}
+.ok-spoiler-summary::-webkit-details-marker { display: none; }
+
+.ok-marker::before {
+  content: '+';
+  display: inline-block;
+  width: 1rem;
+  text-align: center;
+  line-height: 1;
+  font-weight: 800;
+  color: #6a6a6a;
+}
+.ok-spoiler[open] .ok-marker::before { content: '−'; }
+
+.ok-label { color: #333; }
+
+.ok-spoiler[open] .ok-spoiler-body {
+  background: var(--ok-body);
+  padding: .6rem .75rem;
+  font-size: .95rem;
+}
+
+.ok-collapse { text-align: right; background: var(--ok-body); border-top: 1px solid var(--ok-border); padding: .35rem .75rem .6rem; }
+
+/* New: button that looks like NU’s link */
+.ok-collapse-btn {
+  background: transparent;
+  border: 0;
+  color: #707070;
+  font-size: .9rem;
+  padding: 0;
+  cursor: pointer;
+}
+.ok-collapse-btn:hover { text-decoration: underline; }
+
+/* ------- Mobile tweaks ------- */
+@media (max-width: 576px) {
+  .review-card { padding: 10px 12px; border-radius: 8px; }
+  .review-meta { gap: .5rem; }
+  .ok-spoiler-summary { padding: .4rem .6rem; font-size: .92rem; }
+  .ok-spoiler[open] .ok-spoiler-body { padding: .55rem .65rem; font-size: .92rem; }
+  .ok-collapse { padding: .3rem .65rem .55rem; }
+}

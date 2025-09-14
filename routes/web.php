@@ -148,6 +148,11 @@ Route::get('/series/{series}/edit', [SeriesController::class, 'edit'])
 Route::post('/series/{series}', [SeriesController::class, 'update'])
     ->middleware('auth')
     ->name('series.update');
+    // allow rating without writing a review
+Route::post('/series/{series}/rate', [ReviewController::class, 'rate'])
+    ->middleware('auth')
+    ->name('reviews.rate');
+
 
 /*
    GROUPS

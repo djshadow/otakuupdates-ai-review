@@ -6,16 +6,17 @@ import OffcanvasSidebar from '@/Components/OffcanvasSidebar';
 import ChapterTable from '@/Components/ChapterTable';
 import ReadingListManager from '@/Components/ReadingListManager';
 
-// NEW: inline review widgets
+// Reviews widgets
 import ReviewForm from '@/Components/ReviewForm';
 import ReviewItem from '@/Components/ReviewItem';
 import StarRating from '@/Components/StarRating';
-import SpoilerText from '@/Components/SpoilerText';
 
 export default function SeriesShow() {
   const { props } = usePage();
-  const { series, userPivotStatus, sort } = props;               // 'sort' must be provided by controller
-  const authUser = props?.auth?.user || null;                    // if you share auth via Inertia::share
+
+  // make sure these are provided from controller: series, sort, reviews, myReview, auth
+  const { series, userPivotStatus, sort, myReview } = props;
+  const authUser = props?.auth?.user || null;
 
   const [activeTab, setActiveTab] = useState('desc');
   const itemsPerPage = 10;
@@ -25,16 +26,15 @@ export default function SeriesShow() {
     ? series.chapters.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
     : [];
 
-  // Average rating shown in the header
+  // average rating in the header
   const displayAvg = Number.isFinite(series?.avg_rating)
     ? Number(series.avg_rating)
     : (series?.rating && !isNaN(series.rating) ? Number(series.rating) : 0);
 
-  // Reviews list: prefer server-sorted props.reviews, fallback to series.reviews
+  // reviews list (server-sorted if provided)
   const reviews = Array.isArray(props.reviews) ? props.reviews : (series?.reviews || []);
 
   const onChangeSort = (val) => {
-    // Keep path, just alter ?sort=...
     router.get(
       window.location.pathname,
       { sort: val },
@@ -79,7 +79,6 @@ export default function SeriesShow() {
                   <div className="row align-items-center g-4">
                     <div className="col-auto">
                       <div className="d-flex align-items-center">
-                        {/* Header stars (read-only) + numeric average */}
                         <StarRating value={displayAvg} readOnly />
                         <span id="overall-rating" className="h6 ms-2">
                           {displayAvg.toFixed(1)}
@@ -243,9 +242,9 @@ export default function SeriesShow() {
               )}
             </div>
 
-            {/* Reviews block (inline) */}
+            {/* Reviews list (ABOVE the editor) */}
             <div className="card bg-transparent mb-4">
-              <div className="card-header bg-transparent border-bottom px-0 pt-0 d-flex flex-wrap justify-content-between align-items-center">
+              <div className="d-flex flex-wrap justify-content-between align-items-center mb-3">
                 <h4 className="mb-0">Reviews</h4>
                 <div className="d-flex align-items-center gap-2">
                   <span className="text-muted">Sort by:</span>
@@ -261,35 +260,62 @@ export default function SeriesShow() {
                 </div>
               </div>
 
-              <div className="card-body px-0">
-                {/* Part 1: headline line */}
-                <div className="mb-3">
+              {/* List first */}
+              {(!reviews || reviews.length === 0) ? (
+                <div className="alert alert-light">No reviews yet.</div>
+              ) : (
+                reviews.map((r) => (
+                  <ReviewItem
+                    key={r.id}
+                    review={r}
+                    canEdit={!!authUser && authUser.id === r.user_id}
+                  />
+                ))
+              )}
+
+              {/* NU-style banner + editor (hidden if already reviewed) */}
+              <div className="mt-4 p-3 border rounded">
+                <div className="d-flex align-items-center justify-content-between mb-2">
                   <strong>
-                    Rate {series.series_name || series.title} (click below to vote)
-                  </strong>
-                  <div className="mt-2">
-                    {authUser ? (
-                      <ReviewForm seriesId={series.id} />
+                    Part 1.) Rate {series.series_name || series.title}{' '}
+                    {myReview ? (
+                      <span className="text-muted">(Your rating: {myReview.rating})</span>
                     ) : (
-                      <div className="alert alert-light py-2 my-2">
-                        <i className="bi bi-info-circle me-2"></i>
-                        <a href="/login">Log in</a> to post a review and rate.
-                      </div>
+                      <span className="text-muted">(click below to vote)</span>
                     )}
-                  </div>
+                  </strong>
                 </div>
 
-                {/* Existing reviews list */}
-                {(!reviews || reviews.length === 0) ? (
-                  <div className="alert alert-light">No reviews yet.</div>
+                {authUser ? (
+                  myReview ? (
+                    <div className="alert alert-light d-flex align-items-center justify-content-between">
+                      <div>
+                        You’ve already reviewed this title.&nbsp;
+                        <a
+                          href="#"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            const btn = document.querySelector(
+                              `#review-${myReview.id} .js-edit-btn`
+                            );
+                            if (btn) btn.click();
+                          }}
+                        >
+                          Please edit your existing review.
+                        </a>
+                      </div>
+                      <div className="d-none d-md-block">
+                        <StarRating value={myReview.rating} readOnly />
+                      </div>
+                    </div>
+                  ) : (
+                    <ReviewForm seriesId={series.id} />
+                  )
                 ) : (
-                  reviews.map((r) => (
-                    <ReviewItem
-                      key={r.id}
-                      review={r}
-                      canEdit={!!authUser && authUser.id === r.user_id}
-                    />
-                  ))
+                  <div className="alert alert-light">
+                    <i className="bi bi-info-circle me-2"></i>
+                    <a href="/login">Log in</a> to rate or post a review.
+                  </div>
                 )}
               </div>
             </div>

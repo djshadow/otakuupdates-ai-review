@@ -131,6 +131,11 @@ class SeriesController extends Controller
             return $r;
         });
 
+        // viewer's existing review (if any)
+    $myReview = $userId
+        ? \App\Models\Review::where('series_id', $series->id)->where('user_id', $userId)->first()
+        : null;
+
         // Attach sorted/augmented reviews onto the series relation for the frontend
         $series->setRelation('reviews', $reviews);
 
@@ -153,12 +158,16 @@ class SeriesController extends Controller
             }
         }
 
+        $user = Auth::user();
+
         return Inertia::render('Series/Show', [
             'series'          => $series,
             'chapters'        => $series->chapters,
+            'reviews'         => $reviews,     // reviews FIRST in UI, per your request
+            'myReview'        => $myReview,    // if present, lock editor and show banner
             'userPivotStatus' => $userPivotStatus,
-            'sort'            => $sort,  // <-- make available to the page
-            'reviews'         => $reviews,   // <-- IMPORTANT: use the enriched list
+            'sort'            => $sort,
+            'auth'            => ['user' => $user ? ['id' => $user->id, 'name' => $user->name] : null], // used by frontend
         ]);
     }
 
