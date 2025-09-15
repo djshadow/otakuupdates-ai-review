@@ -139,6 +139,10 @@ Route::middleware(['auth', 'role:admin|moderator'])->group(function () {
 */
 Route::get('/users/{user}/{slug?}', [UserProfileController::class, 'show'])->name('users.show');
 
+Route::get('/review-guidelines', function () {
+    return Inertia::render('Static/ReviewGuidelines');
+})->name('review.guidelines');
+
 /*
    SERIES
 */

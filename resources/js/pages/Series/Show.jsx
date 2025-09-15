@@ -21,6 +21,11 @@ export default function SeriesShow() {
   const itemsPerPage = 10;
   const [currentPage, setCurrentPage] = useState(1);
 
+  // current URL for redirect after login/register
+  const here = (typeof window !== 'undefined')
+    ? (window.location.pathname + window.location.search)
+    : '/';
+
   const totalPages = Math.ceil(series?.chapters?.length / itemsPerPage) || 1;
   const currentChapters = Array.isArray(series?.chapters)
     ? series.chapters.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
@@ -270,14 +275,13 @@ export default function SeriesShow() {
               <div className="card-header bg-transparent border-bottom px-0 pt-0 d-flex flex-wrap justify-content-between align-items-center">
                 <h4 className="mb-0">
                   Leave a Review{' '}
-                  <a
-                    href="/review-guidelines/"
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <Link
+                    href="/review-guidelines"
                     className="text-decoration-underline"
+                    preserveScroll
                   >
                     (Guidelines)
-                  </a>
+                  </Link>
                 </h4>
                 <div className="d-flex align-items-center gap-2">
                   <span className="text-muted">Sort by:</span>
@@ -294,44 +298,6 @@ export default function SeriesShow() {
               </div>
 
               <div className="card-body px-0">
-                {/* If user already has a review, show the banner + edit shortcut */}
-                {authUser && myReview && (
-                  <div className="alert alert-info d-flex flex-wrap justify-content-between align-items-center">
-                    <div className="me-2">
-                      <strong>{series.series_name || series.title}</strong>
-                      <span className="ms-2 text-muted">
-                        (Your Rating: {myReview.rating})
-                      </span>
-                      <div className="small mt-1">
-                        You&apos;ve already reviewed this novel. Please edit your existing review.
-                      </div>
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        onClick={() =>
-                          window.dispatchEvent(
-                            new CustomEvent('ok-edit-review', { detail: { id: myReview.id } })
-                          )
-                        }
-                      >
-                        Edit my review
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* If user has NOT reviewed yet, show the TinyMCE form */}
-                {authUser && !myReview && (
-                  <div className="mb-3">
-                    <strong>Rate {series.series_name || series.title} (click below to vote)</strong>
-                    <div className="mt-2">
-                      <ReviewForm seriesId={series.id} />
-                    </div>
-                  </div>
-                )}
-
                 {/* Reviews list */}
                 {reviewList.length === 0 ? (
                   <div className="alert alert-light">No reviews yet.</div>
@@ -369,12 +335,59 @@ export default function SeriesShow() {
                   </div>
                 )}
 
-                {/* NOT LOGGED IN notice — moved BELOW reviews & pagination */}
+                {/* --- AUTH USER SECTION MOVED BELOW REVIEWS & PAGINATION --- */}
+
+                {/* If user already has a review, show the banner + edit shortcut */}
+                {authUser && myReview && (
+                  <div className="alert alert-info d-flex flex-wrap justify-content-between align-items-center mt-3">
+                    <div className="me-2">
+                      <strong>{series.series_name || series.title}</strong>
+                      <span className="ms-2 text-muted">
+                        (Your Rating: {myReview.rating})
+                      </span>
+                      <div className="small mt-1">
+                        You&apos;ve already reviewed this title. Please edit your existing review.
+                      </div>
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent('ok-edit-review', { detail: { id: myReview.id } })
+                          )
+                        }
+                      >
+                        Edit my review
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* If user has NOT reviewed yet, show the TinyMCE form */}
+                {authUser && !myReview && (
+                  <div className="mt-3">
+                    <strong>Rate {series.series_name || series.title} (click below to vote)</strong>
+                    <div className="mt-2">
+                      <ReviewForm seriesId={series.id} />
+                    </div>
+                  </div>
+                )}
+
+                {/* NOT LOGGED IN notice — BELOW reviews & pagination */}
                 {!authUser && (
                   <div className="alert alert-light py-2 my-3">
                     <i className="bi bi-info-circle me-2"></i>
-                    You must be <a href="/login">logged in</a> to rate and post a review.
-                    {' '}<a href="/register">Register</a> an account to get started.
+                    You must be{' '}
+                    <Link href={`/login?redirect=${encodeURIComponent(here)}`} preserveScroll>
+                      logged in
+                    </Link>{' '}
+                    to rate and post a review.{' '}
+                    <Link href={`/register?redirect=${encodeURIComponent(here)}`} preserveScroll>
+                      Register
+                    </Link>{' '}
+                    an account to get started.
                   </div>
                 )}
               </div>

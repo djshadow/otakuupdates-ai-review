@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { router } from '@inertiajs/react';
+import { router, Link } from '@inertiajs/react';
 import DOMPurify from 'dompurify';
 import StarRating from './StarRating';
 import ReviewForm from './ReviewForm';
@@ -56,7 +56,6 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
       e.stopPropagation();
       const details = btn.closest('details.ok-spoiler');
       if (details) details.open = false;
-      return;
     }
   };
 
@@ -103,42 +102,76 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
     );
   };
 
-  // Render TinyMCE HTML safely, then apply spoilers
-  const html = review.body || '';
-  const withSpoilers = applySpoilers(html);
+  // Render the review body HTML safely and apply spoiler styling
+  const rawHtml = review.body || '';
+  const withSpoilers = applySpoilers(rawHtml);
   const safeHtml = DOMPurify.sanitize(withSpoilers, {
     USE_PROFILES: { html: true },
     ADD_TAGS: ['details', 'summary', 'button', 'span'],
     ADD_ATTR: ['open', 'class', 'aria-hidden', 'type'],
   });
 
-  const reportsCount =
-    (typeof review.reports_count === 'number'
-      ? review.reports_count
-      : Array.isArray(review.reports)
+  const reportsCount = typeof review.reports_count === 'number'
+    ? review.reports_count
+    : Array.isArray(review.reports)
       ? review.reports.length
-      : 0);
-
+      : 0;
   const isHidden = !!review.hidden;
 
   return (
     <article className="review-card border-bottom pb-3 mb-3" id={`review-${review.id}`}>
       {!isEditing ? (
         <>
-          <header className="review-meta d-flex align-items-center justify-content-between">
-            <div className="review-meta-left d-flex align-items-center flex-wrap gap-2">
-              <StarRating value={review.rating || 0} readOnly />
-              {review.progress && (
-                <span className="badge bg-light text-dark">Progress: {review.progress}</span>
-              )}
-              <span className="text-muted small">
-                by {review?.user?.name || 'User'} • {new Date(review.created_at).toLocaleString()}
-              </span>
-              {canModerate && isHidden && (
-                <span className="badge bg-warning text-dark ms-1">Hidden</span>
-              )}
+          {/* Review header with avatar, user info, and actions */}
+          <header className="review-meta d-flex align-items-start justify-content-between">
+            {/* Left side: Avatar and user info */}
+            <div className="d-flex align-items-start">
+              {/* User avatar */}
+              <div className="flex-shrink-0 me-3">
+                {review.user?.avatar ? (
+                  <img 
+                    src={review.user.avatar} 
+                    alt={review.user.name || 'User'} 
+                    className="rounded-circle" 
+                    style={{ width: '50px', height: '50px', objectFit: 'cover' }} 
+                  />
+                ) : (
+                  <div 
+                    className="rounded-circle bg-secondary text-white d-flex align-items-center justify-content-center" 
+                    style={{ width: '50px', height: '50px' }}
+                  >
+                    <span className="fw-bold">
+                      {(review.user?.name || 'U').slice(0, 1).toUpperCase()}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* User name, rating, and link to other reviews */}
+              <div>
+                <div className="d-flex align-items-center flex-wrap gap-2">
+                  <strong>{review.user?.name || 'User'}</strong>
+                  <div className="d-flex align-items-center">
+                    <StarRating value={review.rating || 0} readOnly size="sm" />
+                    <span className="ms-1">{review.rating ?? 0}/5</span>
+                  </div>
+                  {review.user?.id && (
+                    <Link href={route('users.show', review.user.id)} className="text-decoration-none">
+                      Other reviews by this user
+                    </Link>
+                  )}
+                </div>
+                <div className="text-muted small">
+                  {review.progress && <span>Status: {review.progress}</span>}
+                  {review.progress && <span className="mx-1">•</span>}
+                  {canModerate && isHidden && <span className="badge bg-warning text-dark">Hidden</span>}
+                  {canModerate && isHidden && <span className="mx-1">•</span>}
+                  <span>{new Date(review.created_at).toLocaleDateString()}</span>
+                </div>
+              </div>
             </div>
 
+            {/* Right side: Action buttons (like, report, edit, etc.) */}
             <div className="review-actions d-flex align-items-center gap-2 text-nowrap">
               <button
                 type="button"
@@ -149,8 +182,7 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
                 <i className="bi bi-hand-thumbs-up" />
                 <span className="ms-1">{optimisticLikes}</span>
               </button>
-
-              {/* Regular users: Report */}
+              {/* Report button (for regular users) */}
               {!canEdit && !canModerate && (
                 <button
                   type="button"
@@ -161,35 +193,50 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
                   <i className="bi bi-flag" /> Report
                 </button>
               )}
-
-              {/* Owner controls (when not showing mod tools) */}
+              {/* Owner controls */}
               {canEdit && !canModerate && (
                 <>
                   <button
+                    type="button"
                     className="btn btn-sm btn-outline-primary"
                     onClick={() => setIsEditing(true)}
                   >
                     Edit
                   </button>
-                  <button className="btn btn-sm btn-outline-danger" onClick={onDelete}>
+                  <button 
+                    type="button" 
+                    className="btn btn-sm btn-outline-danger" 
+                    onClick={onDelete}
+                  >
                     Delete
                   </button>
                 </>
               )}
-
               {/* Moderator controls */}
               {canModerate && (
                 <>
                   {!isHidden ? (
-                    <button type="button" className="btn btn-sm btn-outline-danger" onClick={hideReview}>
+                    <button 
+                      type="button" 
+                      className="btn btn-sm btn-outline-danger" 
+                      onClick={hideReview}
+                    >
                       <i className="bi bi-eye-slash" /> Hide
                     </button>
                   ) : (
-                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={unhideReview}>
+                    <button 
+                      type="button" 
+                      className="btn btn-sm btn-outline-secondary" 
+                      onClick={unhideReview}
+                    >
                       <i className="bi bi-eye" /> Unhide
                     </button>
                   )}
-                  <button type="button" className="btn btn-sm btn-outline-danger" onClick={onDelete}>
+                  <button 
+                    type="button" 
+                    className="btn btn-sm btn-outline-danger" 
+                    onClick={onDelete}
+                  >
                     <i className="bi bi-trash" /> Delete
                   </button>
                   <button
@@ -204,7 +251,7 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
             </div>
           </header>
 
-          {/* Review body (TinyMCE HTML + spoilers) */}
+          {/* Review body text (with spoilers handled) */}
           <div
             ref={bodyRef}
             onClick={handleBodyClick}
@@ -212,7 +259,7 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
             dangerouslySetInnerHTML={{ __html: safeHtml }}
           />
 
-          {/* Report form (regular users) */}
+          {/* Report form (visible to regular users when reporting) */}
           {showReportForm && !canModerate && (
             <form onSubmit={submitReport} className="mt-2">
               <div className="mb-2">
@@ -230,7 +277,10 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => { setShowReportForm(false); setReportReason(''); }}
+                  onClick={() => { 
+                    setShowReportForm(false); 
+                    setReportReason(''); 
+                  }}
                 >
                   Cancel
                 </button>
@@ -238,12 +288,12 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
             </form>
           )}
 
-          {/* Reports detail (moderators) */}
+          {/* Reports detail (visible to moderators) */}
           {showReports && canModerate && Array.isArray(review.reports) && review.reports.length > 0 && (
             <div className="mt-3 p-2 bg-light border rounded">
               <strong className="d-block mb-1">Reports</strong>
               <ul className="mb-0 ps-3 small">
-                {review.reports.map((rep) => (
+                {review.reports.map(rep => (
                   <li key={rep.id}>
                     <span className="fw-semibold">{rep.user?.name || 'User'}:</span> {rep.reason}
                   </li>
@@ -253,6 +303,7 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
           )}
         </>
       ) : (
+        /* Edit mode: reuse ReviewForm for editing */
         <ReviewForm
           seriesId={review.series_id}
           review={{
