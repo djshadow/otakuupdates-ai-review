@@ -31,4 +31,8 @@ class Review extends Model
     {
         return $this->hasMany(ReviewLike::class);
     }
+
+    public function reports() {
+        return $this->hasMany(\App\Models\ReviewReport::class);
+    }
 }

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { router } from '@inertiajs/react';
 import DOMPurify from 'dompurify';
 import StarRating from './StarRating';
@@ -23,16 +23,33 @@ function applySpoilers(html) {
   );
 }
 
-export default function ReviewItem({ review, canEdit }) {
+export default function ReviewItem({ review, canEdit = false, canModerate = false }) {
   const [isEditing, setIsEditing] = useState(false);
   const [optimisticLikes, setOptimisticLikes] = useState(review.likes_count || 0);
   const [optimisticLiked, setOptimisticLiked] = useState(!!review.liked_by_me);
 
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [showReports, setShowReports] = useState(false);
+
   const bodyRef = useRef(null);
 
-  /** Robust handler so [collapse] always closes the nearest <details> */
+  /** Listen for global "ok-edit-review" to open this review in edit mode */
+  useEffect(() => {
+    const handler = (e) => {
+      if (e?.detail?.id === review.id) {
+        setIsEditing(true);
+        // Smooth-scroll into view
+        const el = document.getElementById(`review-${review.id}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+    window.addEventListener('ok-edit-review', handler);
+    return () => window.removeEventListener('ok-edit-review', handler);
+  }, [review.id]);
+
+  /** Keep [collapse] purely client-side, no hash links */
   const handleBodyClick = (e) => {
-    // Was: '.nu-collapse-link'
     const btn = e.target.closest('.ok-collapse-btn');
     if (btn) {
       e.preventDefault();
@@ -46,7 +63,7 @@ export default function ReviewItem({ review, canEdit }) {
   const toggleLike = () => {
     const next = !optimisticLiked;
     setOptimisticLiked(next);
-    setOptimisticLikes((n) => (next ? n + 1 : Math.max(0, n - 1)));
+    setOptimisticLikes(n => (next ? n + 1 : Math.max(0, n - 1)));
 
     router.post(`/reviews/${review.id}/like`, {}, {
       preserveScroll: true,
@@ -62,64 +79,178 @@ export default function ReviewItem({ review, canEdit }) {
     router.delete(`/reviews/${review.id}`, { preserveScroll: true });
   };
 
+  const hideReview = () => {
+    router.post(`/reviews/${review.id}/hide`, {}, { preserveScroll: true });
+  };
+
+  const unhideReview = () => {
+    router.post(`/reviews/${review.id}/unhide`, {}, { preserveScroll: true });
+  };
+
+  const submitReport = (e) => {
+    e.preventDefault();
+    if (!reportReason.trim()) return;
+    router.post(
+      `/reviews/${review.id}/report`,
+      { reason: reportReason },
+      {
+        preserveScroll: true,
+        onSuccess: () => {
+          setShowReportForm(false);
+          setReportReason('');
+        },
+      }
+    );
+  };
+
   // Render TinyMCE HTML safely, then apply spoilers
   const html = review.body || '';
   const withSpoilers = applySpoilers(html);
   const safeHtml = DOMPurify.sanitize(withSpoilers, {
     USE_PROFILES: { html: true },
-    ADD_TAGS: ['details', 'summary'],
-    ADD_ATTR: ['open', 'class', 'aria-hidden'],
+    ADD_TAGS: ['details', 'summary', 'button', 'span'],
+    ADD_ATTR: ['open', 'class', 'aria-hidden', 'type'],
   });
 
+  const reportsCount =
+    (typeof review.reports_count === 'number'
+      ? review.reports_count
+      : Array.isArray(review.reports)
+      ? review.reports.length
+      : 0);
+
+  const isHidden = !!review.hidden;
+
   return (
-    <article className="review-card">
+    <article className="review-card border-bottom pb-3 mb-3" id={`review-${review.id}`}>
       {!isEditing ? (
         <>
-          <header className="review-meta">
-            <div className="review-meta-left">
+          <header className="review-meta d-flex align-items-center justify-content-between">
+            <div className="review-meta-left d-flex align-items-center flex-wrap gap-2">
               <StarRating value={review.rating || 0} readOnly />
               {review.progress && (
-                <span className="badge bg-light text-dark ms-2">Status: {review.progress}</span>
+                <span className="badge bg-light text-dark">Progress: {review.progress}</span>
               )}
-              <span className="text-muted small ms-2">
+              <span className="text-muted small">
                 by {review?.user?.name || 'User'} • {new Date(review.created_at).toLocaleString()}
               </span>
+              {canModerate && isHidden && (
+                <span className="badge bg-warning text-dark ms-1">Hidden</span>
+              )}
             </div>
 
-            <div className="review-actions">
+            <div className="review-actions d-flex align-items-center gap-2 text-nowrap">
               <button
                 type="button"
-                className={`btn btn-xs ${optimisticLiked ? 'btn-success' : 'btn-outline-success'}`}
+                className={`btn btn-sm ${optimisticLiked ? 'btn-success' : 'btn-outline-success'}`}
                 onClick={toggleLike}
                 title="Like"
               >
-                <i className="bi bi-hand-thumbs-up"></i>
+                <i className="bi bi-hand-thumbs-up" />
                 <span className="ms-1">{optimisticLikes}</span>
               </button>
 
-              {canEdit && (
+              {/* Regular users: Report */}
+              {!canEdit && !canModerate && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger"
+                  onClick={() => setShowReportForm(v => !v)}
+                  title="Report this review"
+                >
+                  <i className="bi bi-flag" /> Report
+                </button>
+              )}
+
+              {/* Owner controls (when not showing mod tools) */}
+              {canEdit && !canModerate && (
                 <>
                   <button
-                    className="btn btn-xs btn-outline-primary"
+                    className="btn btn-sm btn-outline-primary"
                     onClick={() => setIsEditing(true)}
                   >
                     Edit
                   </button>
-                  <button className="btn btn-xs btn-outline-danger" onClick={onDelete}>
+                  <button className="btn btn-sm btn-outline-danger" onClick={onDelete}>
                     Delete
+                  </button>
+                </>
+              )}
+
+              {/* Moderator controls */}
+              {canModerate && (
+                <>
+                  {!isHidden ? (
+                    <button type="button" className="btn btn-sm btn-outline-danger" onClick={hideReview}>
+                      <i className="bi bi-eye-slash" /> Hide
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={unhideReview}>
+                      <i className="bi bi-eye" /> Unhide
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-sm btn-outline-danger" onClick={onDelete}>
+                    <i className="bi bi-trash" /> Delete
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-dark"
+                    onClick={() => setShowReports(v => !v)}
+                  >
+                    Reports ({reportsCount})
                   </button>
                 </>
               )}
             </div>
           </header>
 
-          {/* TinyMCE HTML + spoilers */}
+          {/* Review body (TinyMCE HTML + spoilers) */}
           <div
             ref={bodyRef}
             onClick={handleBodyClick}
-            className="review-body"
+            className="review-body mt-2"
             dangerouslySetInnerHTML={{ __html: safeHtml }}
           />
+
+          {/* Report form (regular users) */}
+          {showReportForm && !canModerate && (
+            <form onSubmit={submitReport} className="mt-2">
+              <div className="mb-2">
+                <label className="form-label small">Reason for reporting</label>
+                <textarea
+                  className="form-control form-control-sm"
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  rows={2}
+                  required
+                />
+              </div>
+              <div className="d-flex gap-2">
+                <button type="submit" className="btn btn-danger btn-sm">Submit Report</button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => { setShowReportForm(false); setReportReason(''); }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Reports detail (moderators) */}
+          {showReports && canModerate && Array.isArray(review.reports) && review.reports.length > 0 && (
+            <div className="mt-3 p-2 bg-light border rounded">
+              <strong className="d-block mb-1">Reports</strong>
+              <ul className="mb-0 ps-3 small">
+                {review.reports.map((rep) => (
+                  <li key={rep.id}>
+                    <span className="fw-semibold">{rep.user?.name || 'User'}:</span> {rep.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       ) : (
         <ReviewForm

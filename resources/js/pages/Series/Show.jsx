@@ -1,5 +1,5 @@
 // resources/js/pages/Series/Show.jsx
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Head, Link, usePage, router } from '@inertiajs/react';
 import Layout from '@/Layouts/Layout';
 import OffcanvasSidebar from '@/Components/OffcanvasSidebar';
@@ -13,34 +13,58 @@ import StarRating from '@/Components/StarRating';
 
 export default function SeriesShow() {
   const { props } = usePage();
-
-  // make sure these are provided from controller: series, sort, reviews, myReview, auth
-  const { series, userPivotStatus, sort, myReview } = props;
+  const { series, userPivotStatus, sort } = props;
   const authUser = props?.auth?.user || null;
+  const canModerate = !!props?.canModerate;
 
   const [activeTab, setActiveTab] = useState('desc');
   const itemsPerPage = 10;
   const [currentPage, setCurrentPage] = useState(1);
+
   const totalPages = Math.ceil(series?.chapters?.length / itemsPerPage) || 1;
-  const currentChapters = series?.chapters
+  const currentChapters = Array.isArray(series?.chapters)
     ? series.chapters.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
     : [];
 
-  // average rating in the header
+  // Average rating shown in the header
   const displayAvg = Number.isFinite(series?.avg_rating)
     ? Number(series.avg_rating)
     : (series?.rating && !isNaN(series.rating) ? Number(series.rating) : 0);
 
-  // reviews list (server-sorted if provided)
-  const reviews = Array.isArray(props.reviews) ? props.reviews : (series?.reviews || []);
+  // Normalize reviews from props.reviews (paginated) or series.reviews (array)
+  const reviewsPaginated = props.reviews && typeof props.reviews === 'object' ? props.reviews : null;
+  const reviewList = useMemo(() => {
+    if (reviewsPaginated?.data && Array.isArray(reviewsPaginated.data)) return reviewsPaginated.data;
+    if (Array.isArray(series?.reviews)) return series.reviews;
+    return [];
+  }, [reviewsPaginated, series?.reviews]);
 
+  // Current user's review (for banner & to hide form)
+  const myReview = useMemo(() => {
+    if (!authUser) return null;
+    return reviewList.find(r => r.user_id === authUser.id) || null;
+  }, [authUser, reviewList]);
+
+  // Keep ?sort when changing sort or page
   const onChangeSort = (val) => {
     router.get(
       window.location.pathname,
-      { sort: val },
+      { sort: val, page: reviewsPaginated?.current_page || 1 },
       { preserveScroll: true, preserveState: true, replace: true }
     );
   };
+
+  const goToReviewPage = (pageNum) => {
+    if (!pageNum) return;
+    router.get(
+      window.location.pathname,
+      { sort: sort || 'date', page: pageNum },
+      { preserveScroll: true, preserveState: true }
+    );
+  };
+
+  const currentReviewPage = reviewsPaginated?.current_page || 1;
+  const lastReviewPage = reviewsPaginated?.last_page || 1;
 
   return (
     <Layout>
@@ -79,6 +103,7 @@ export default function SeriesShow() {
                   <div className="row align-items-center g-4">
                     <div className="col-auto">
                       <div className="d-flex align-items-center">
+                        {/* Read-only stars + numeric average */}
                         <StarRating value={displayAvg} readOnly />
                         <span id="overall-rating" className="h6 ms-2">
                           {displayAvg.toFixed(1)}
@@ -199,9 +224,7 @@ export default function SeriesShow() {
                       >
                         &laquo;
                       </button>
-                      <span>
-                        Page {currentPage} of {totalPages}
-                      </span>
+                      <span>Page {currentPage} of {totalPages}</span>
                       <button
                         onClick={() => setCurrentPage(Math.min(currentPage + 1, totalPages))}
                         disabled={currentPage === totalPages}
@@ -242,10 +265,20 @@ export default function SeriesShow() {
               )}
             </div>
 
-            {/* Reviews list (ABOVE the editor) */}
+            {/* Reviews block */}
             <div className="card bg-transparent mb-4">
-              <div className="d-flex flex-wrap justify-content-between align-items-center mb-3">
-                <h4 className="mb-0">Reviews</h4>
+              <div className="card-header bg-transparent border-bottom px-0 pt-0 d-flex flex-wrap justify-content-between align-items-center">
+                <h4 className="mb-0">
+                  Leave a Review{' '}
+                  <a
+                    href="/review-guidelines/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-decoration-underline"
+                  >
+                    (Guidelines)
+                  </a>
+                </h4>
                 <div className="d-flex align-items-center gap-2">
                   <span className="text-muted">Sort by:</span>
                   <select
@@ -260,66 +293,92 @@ export default function SeriesShow() {
                 </div>
               </div>
 
-              {/* List first */}
-              {(!reviews || reviews.length === 0) ? (
-                <div className="alert alert-light">No reviews yet.</div>
-              ) : (
-                reviews.map((r) => (
-                  <ReviewItem
-                    key={r.id}
-                    review={r}
-                    canEdit={!!authUser && authUser.id === r.user_id}
-                  />
-                ))
-              )}
-
-              {/* NU-style banner + editor (hidden if already reviewed) */}
-              <div className="mt-4 p-3 border rounded">
-                <div className="d-flex align-items-center justify-content-between mb-2">
-                  <strong>
-                    Part 1.) Rate {series.series_name || series.title}{' '}
-                    {myReview ? (
-                      <span className="text-muted">(Your rating: {myReview.rating})</span>
-                    ) : (
-                      <span className="text-muted">(click below to vote)</span>
-                    )}
-                  </strong>
-                </div>
-
-                {authUser ? (
-                  myReview ? (
-                    <div className="alert alert-light d-flex align-items-center justify-content-between">
-                      <div>
-                        You’ve already reviewed this title.&nbsp;
-                        <a
-                          href="#"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            const btn = document.querySelector(
-                              `#review-${myReview.id} .js-edit-btn`
-                            );
-                            if (btn) btn.click();
-                          }}
-                        >
-                          Please edit your existing review.
-                        </a>
-                      </div>
-                      <div className="d-none d-md-block">
-                        <StarRating value={myReview.rating} readOnly />
+              <div className="card-body px-0">
+                {/* If user already has a review, show the banner + edit shortcut */}
+                {authUser && myReview && (
+                  <div className="alert alert-info d-flex flex-wrap justify-content-between align-items-center">
+                    <div className="me-2">
+                      <strong>{series.series_name || series.title}</strong>
+                      <span className="ms-2 text-muted">
+                        (Your Rating: {myReview.rating})
+                      </span>
+                      <div className="small mt-1">
+                        You&apos;ve already reviewed this novel. Please edit your existing review.
                       </div>
                     </div>
-                  ) : (
-                    <ReviewForm seriesId={series.id} />
-                  )
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent('ok-edit-review', { detail: { id: myReview.id } })
+                          )
+                        }
+                      >
+                        Edit my review
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* If user has NOT reviewed yet, show the TinyMCE form */}
+                {authUser && !myReview && (
+                  <div className="mb-3">
+                    <strong>Rate {series.series_name || series.title} (click below to vote)</strong>
+                    <div className="mt-2">
+                      <ReviewForm seriesId={series.id} />
+                    </div>
+                  </div>
+                )}
+
+                {/* Reviews list */}
+                {reviewList.length === 0 ? (
+                  <div className="alert alert-light">No reviews yet.</div>
                 ) : (
-                  <div className="alert alert-light">
+                  reviewList.map((r) => (
+                    <ReviewItem
+                      key={r.id}
+                      review={r}
+                      canEdit={!!authUser && authUser.id === r.user_id}
+                      canModerate={canModerate}
+                    />
+                  ))
+                )}
+
+                {/* Pagination (if paginated) */}
+                {reviewsPaginated && lastReviewPage > 1 && (
+                  <div className="d-flex justify-content-center align-items-center gap-2 mt-3">
+                    <button
+                      className="btn btn-outline-secondary btn-sm"
+                      disabled={currentReviewPage <= 1}
+                      onClick={() => goToReviewPage(currentReviewPage - 1)}
+                    >
+                      &laquo; Prev
+                    </button>
+                    <span className="small">
+                      Page {currentReviewPage} of {lastReviewPage}
+                    </span>
+                    <button
+                      className="btn btn-outline-secondary btn-sm"
+                      disabled={currentReviewPage >= lastReviewPage}
+                      onClick={() => goToReviewPage(currentReviewPage + 1)}
+                    >
+                      Next &raquo;
+                    </button>
+                  </div>
+                )}
+
+                {/* NOT LOGGED IN notice — moved BELOW reviews & pagination */}
+                {!authUser && (
+                  <div className="alert alert-light py-2 my-3">
                     <i className="bi bi-info-circle me-2"></i>
-                    <a href="/login">Log in</a> to rate or post a review.
+                    You must be <a href="/login">logged in</a> to rate and post a review.
+                    {' '}<a href="/register">Register</a> an account to get started.
                   </div>
                 )}
               </div>
             </div>
-
           </div>
 
           <OffcanvasSidebar />

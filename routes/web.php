@@ -121,6 +121,15 @@ Route::middleware('auth')->group(function () {
 
     Route::post('/group/{group}/toggle-follow', [GroupController::class, 'toggleFollow'])
         ->name('group.toggleFollow');
+
+    Route::post('/reviews/{review}/report', [ReviewController::class, 'report'])
+        ->name('reviews.report');
+});
+
+// Moderator-only actions
+Route::middleware(['auth', 'role:admin|moderator'])->group(function () {
+    Route::post('/reviews/{review}/hide',   [ReviewController::class, 'hide'])->name('reviews.hide');
+    Route::post('/reviews/{review}/unhide', [ReviewController::class, 'unhide'])->name('reviews.unhide');
 });
 
 /*

@@ -108,33 +108,69 @@ class SeriesController extends Controller
             ->withCount('likes')
             ->where('series_id', $series->id);
 
+        // Hide auto-hidden reviews for normal users
+        $user = Auth::user();
+        // Determine moderator/admin status without relying on undefined hasRole() helper.
+        // If your User model uses a different approach (e.g. roles relation or is_admin flag),
+        // adjust the check below accordingly.
+        $userRole = $user->role ?? null;
+        $isMod = $user && in_array($userRole, ['admin', 'moderator'], true);
+        if (!$isMod) {
+            $reviewsQuery->where('hidden', false);
+        }
+
         if ($sort === 'likes') {
             $reviewsQuery->orderByDesc('likes_count')->orderByDesc('created_at');
         } else {
             $reviewsQuery->orderByDesc('created_at');
         }
 
-        $reviews = $reviewsQuery->get();
+        // Paginate the reviews (e.g. 10 per page)
+        $reviews = $reviewsQuery->paginate(10)->withQueryString();  // keep sort query string during pagination
 
-        // Mark which reviews current user liked
-        $userId = Auth::id();
-        $likedIds = [];
-        if ($userId) {
-            $likedIds = ReviewLike::where('user_id', $userId)
-                ->whereIn('review_id', $reviews->pluck('id'))
-                ->pluck('review_id')
-                ->all();
+        // Mark liked_by_me for current user
+        if ($user) {
+            $likedIds = ReviewLike::where('user_id', $user->id)
+                                ->whereIn('review_id', $reviews->pluck('id'))
+                                ->pluck('review_id')->all();
+            foreach ($reviews as $rev) {
+                $rev->liked_by_me = in_array($rev->id, $likedIds);
+            }
         }
 
-        $reviews->transform(function ($r) use ($likedIds) {
-            $r->liked_by_me = in_array($r->id, $likedIds, true);
-            return $r;
-        });
+        // If moderator, include report counts and report details
+        if ($isMod) {
+            $reviews->load('reports.user');
+            // Alternatively: $reviewsQuery->withCount('reports') before paginate to get $rev->reports_count
+        }
 
-        // viewer's existing review (if any)
-    $myReview = $userId
-        ? \App\Models\Review::where('series_id', $series->id)->where('user_id', $userId)->first()
-        : null;
+        // Pass data to Inertia
+        $series->load([
+            'chapters' => function ($q) {
+                // If you have status/approved on chapters, apply here.
+                $q->with('group')->latest('date');
+            },
+            'genres',
+            'tags',
+        ]);
+        $avg = round((float) $reviews->avg('rating'), 1);
+        $series->setAttribute('avg_rating', $avg);
+        if (empty($series->rating)) {
+            $series->setAttribute('rating', $avg);
+        }
+        $myReview = $user 
+            ? Review::where('series_id', $series->id)->where('user_id', $user->id)->first() 
+            : null;
+
+        // Include an auth user info with mod flag
+        $authUserData = null;
+        if ($user) {
+            $authUserData = [
+                'id'   => $user->id,
+                'name' => $user->name,
+                'isModerator' => $isMod  // flag for frontend to show mod controls
+            ];
+        }
 
         // Attach sorted/augmented reviews onto the series relation for the frontend
         $series->setRelation('reviews', $reviews);

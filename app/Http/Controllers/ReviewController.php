@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Series;
 use App\Models\Review;
 use App\Models\ReviewLike;
+use App\Models\ReviewReport;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -107,5 +108,52 @@ class ReviewController extends Controller
         }
 
         return to_route('series.show', $review->series);
+    }
+
+    public function report(Request $request, Review $review) {
+        $request->validate([
+            'reason' => 'required|string|max:255',
+        ]);
+
+        // Prevent authors from reporting their own review
+        if ($review->user_id === Auth::id()) {
+            return back()->with('error', 'You cannot report your own review.');
+        }
+
+        // Create report if not already reported by this user
+        $reportExists = ReviewReport::where('review_id', $review->id)
+                                    ->where('user_id', Auth::id())
+                                    ->exists();
+        if ($reportExists) {
+            return back()->with('error', 'You have already reported this review.');
+        }
+
+        ReviewReport::create([
+            'review_id' => $review->id,
+            'user_id'   => Auth::id(),
+            'reason'    => $request->input('reason'),
+        ]);
+
+        // Auto-hide if reports threshold reached (3 or more)
+        $reportCount = ReviewReport::where('review_id', $review->id)->count();
+        if ($reportCount >= 3) {
+            $review->hidden = true;
+            $review->save();
+        }
+
+        return back()->with('success', 'Review reported. Thank you for your feedback!');
+    }
+
+    public function hide(Review $review) {
+        // Only moderators/admins should reach this (enforced via middleware/policy)
+        $review->hidden = true;
+        $review->save();
+        return back()->with('success', 'Review hidden.');
+    }
+
+    public function unhide(Review $review) {
+        $review->hidden = false;
+        $review->save();
+        return back()->with('success', 'Review is now visible.');
     }
 }
