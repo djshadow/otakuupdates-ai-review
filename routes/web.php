@@ -67,7 +67,7 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
 | Admin area (auth required) + prefix + namespacing
 |------------------------------------------------------------------------------
 */
-Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', 'role:admin'])->prefix('admin')->name('admin.')->group(function () {
     Route::get('/sources', [FeedSourceController::class,'index'])->name('sources.index');
     Route::get('/sources/create', [FeedSourceController::class,'create'])->name('sources.create');
 
