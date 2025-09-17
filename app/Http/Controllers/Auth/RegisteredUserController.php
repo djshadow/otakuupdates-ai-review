@@ -20,25 +20,26 @@ class RegisteredUserController extends Controller
      */
     public function create(Request $request): Response
     {
-        // Propagate a safe redirect if present so we can send them back after sign-up.
+        // Preserve ?redirect= into session so store() can honor it even if JS doesn't
         $redirect = $request->query('redirect');
-        if ($this->isSafeRedirect($redirect)) {
-            $request->session()->put('auth.redirect', $redirect);
+        if ($redirect && $redirect !== route('login') && $redirect !== route('register')) {
+            $request->session()->put('url.intended', $redirect);
         }
 
         return Inertia::render('Auth/Register', [
-            'redirect' => $request->session()->get('auth.redirect'),
+            // optional prop
+            'redirect' => $redirect,
         ]);
     }
 
     /**
      * Handle an incoming registration request.
-    */
+     */
     public function store(Request $request): RedirectResponse
     {
         $request->validate([
-            'name'     => 'required|string|max:255',
-            'email'    => 'required|string|lowercase|email|max:255|unique:' . User::class,
+            'name' => 'required|string|max:255',
+            'email' => 'required|string|lowercase|email|max:255|unique:' . User::class,
             'password' => ['required', 'confirmed', Rules\Password::defaults()],
         ]);
 
@@ -48,30 +49,24 @@ class RegisteredUserController extends Controller
             'password' => Hash::make($request->password),
         ]);
 
-        // Assign the "user" role (Spatie)
-        $user->assignRole('user');
+        // If you use Spatie roles:
+        if (method_exists($user, 'assignRole')) {
+            $user->assignRole('user');
+        }
 
         event(new Registered($user));
 
         Auth::login($user);
 
-        // 1) If we have a safe redirect, honor it
-        $explicit = $request->input('redirect') ?: $request->session()->pull('auth.redirect');
-        if ($this->isSafeRedirect($explicit)) {
-            return redirect()->to($explicit);
+        // Honor redirect: explicit field -> intended -> Home
+        $fromForm = $request->input('redirect');
+        $fromIntended = $request->session()->pull('url.intended');
+        $target = $fromForm ?: $fromIntended ?: route('Home');
+
+        if (in_array($target, [route('login'), route('register')], true)) {
+            $target = route('Home');
         }
 
-        // 2) Otherwise intended or Home
-        return redirect()->intended(route('Home'));
-    }
-
-    protected function isSafeRedirect($url): bool
-    {
-        if (!$url || !is_string($url)) return false;
-        if (!str_starts_with($url, '/')) return false;
-        if (str_starts_with($url, '//')) return false;
-        if (preg_match('#%0d|%0a#i', $url)) return false;
-        if (in_array($url, ['/login', '/register', '/nova/login'])) return false;
-        return true;
+        return redirect()->to($target);
     }
 }

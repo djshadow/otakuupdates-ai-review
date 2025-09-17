@@ -1,4 +1,3 @@
-// resources/js/Pages/Auth/Register.jsx
 import InputError from '@/Components/InputError';
 import InputLabel from '@/Components/InputLabel';
 import PrimaryButton from '@/Components/PrimaryButton';
@@ -6,32 +5,44 @@ import TextInput from '@/Components/TextInput';
 import { Head, Link, useForm } from '@inertiajs/react';
 import AuthLayout from '@/Layouts/AuthLayout';
 
-export default function Register() {
+export default function Register({ redirect: redirectProp }) {
+    const fromSearch = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('redirect') || '';
+    const currentPath = typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/';
+    const initialRedirect = redirectProp || fromSearch || currentPath;
+
     const { data, setData, post, processing, errors, reset } = useForm({
         name: '',
         email: '',
         password: '',
         password_confirmation: '',
+        redirect: initialRedirect,
     });
 
     const submit = (e) => {
         e.preventDefault();
         post(route('register'), {
+            preserveScroll: true,
             onFinish: () => reset('password', 'password_confirmation'),
         });
     };
 
+    const loginHref = `${route('login')}?redirect=${encodeURIComponent(data.redirect)}`;
+
     return (
         <AuthLayout title="Register" imageSrc="/images/element/signin.svg">
+            <Head title="Register" />
+
             <h1 className="mb-2 h3">Create new account</h1>
             <p className="mb-4">
                 Already registered?{' '}
-                <Link href={route('login')} className="underline text-gray-600 hover:text-gray-900">
+                <Link href={loginHref} className="underline text-gray-600 hover:text-gray-900" preserveScroll>
                     Log in
                 </Link>
             </p>
 
             <form onSubmit={submit}>
+                <input type="hidden" name="redirect" value={data.redirect} />
+
                 <div>
                     <InputLabel htmlFor="name" value="Name" />
                     <TextInput
@@ -92,10 +103,9 @@ export default function Register() {
                     <InputError message={errors.password_confirmation} className="mt-2" />
                 </div>
 
-                    <PrimaryButton className="btn btn-primary w-100 mb-0" disabled={processing}>
-                        Register
-                    </PrimaryButton>
-
+                <PrimaryButton className="btn btn-primary w-100 mb-0" disabled={processing}>
+                    Register
+                </PrimaryButton>
             </form>
 
             <div className="position-relative my-4">
@@ -113,11 +123,7 @@ export default function Register() {
                 </a>
             </div>
             <p className="mt-3 text-center text-sm">
-                ©2022{' '}
-                <a href="/" target="_blank" rel="noopener noreferrer">
-                    OtakuUpdates.
-                </a>{' '}
-                All rights reserved
+                ©2022 <a href="/" target="_blank" rel="noopener noreferrer">OtakuUpdates.</a> All rights reserved
             </p>
         </AuthLayout>
     );

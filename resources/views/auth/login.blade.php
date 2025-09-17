@@ -36,6 +36,9 @@
 
                                         <form method="POST" action="{{ route('login') }}">
                                             @csrf
+                                            @if(request()->has('redirect'))
+                                                <input type="hidden" name="redirect" value="{{ request()->query('redirect') }}" />
+                                            @endif
                                             <!-- Username / Email -->
                                             <div class="mb-3">
                                                 <label for="email" class="form-label">Username or E-mail</label>

@@ -36,6 +36,9 @@
 
                                         <form method="POST" action="{{ route('register') }}">
                                             @csrf
+                                            @if(request()->has('redirect'))
+                                                <input type="hidden" name="redirect" value="{{ request()->query('redirect') }}" />
+                                            @endif
                                             <!-- Username -->
                                             <div class="mb-3">
                                                 <label for="name" class="form-label">Username</label>

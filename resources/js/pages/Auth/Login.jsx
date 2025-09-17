@@ -1,4 +1,3 @@
-// resources/js/Pages/Auth/Login.jsx
 import Checkbox from '@/Components/Checkbox';
 import InputError from '@/Components/InputError';
 import InputLabel from '@/Components/InputLabel';
@@ -7,22 +6,33 @@ import TextInput from '@/Components/TextInput';
 import { Head, Link, useForm } from '@inertiajs/react';
 import AuthLayout from '@/Layouts/AuthLayout';
 
-export default function Login({ status, canResetPassword }) {
+export default function Login({ status, canResetPassword, redirect: redirectProp }) {
+    // Prefer server-provided prop, fallback to ?redirect, then current path
+    const fromSearch = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('redirect') || '';
+    const currentPath = typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/';
+    const initialRedirect = redirectProp || fromSearch || currentPath;
+
     const { data, setData, post, processing, errors, reset } = useForm({
         email: '',
         password: '',
         remember: false,
+        redirect: initialRedirect,
     });
 
     const submit = (e) => {
         e.preventDefault();
         post(route('login'), {
+            preserveScroll: true,
             onFinish: () => reset('password'),
         });
     };
 
+    const registerHref = `${route('register')}?redirect=${encodeURIComponent(data.redirect)}`;
+
     return (
         <AuthLayout title="Log in" imageSrc="/images/element/signin.svg">
+            <Head title="Login" />
+
             {status && (
                 <div className="mb-4 text-sm font-medium text-green-600">
                     {status}
@@ -32,12 +42,14 @@ export default function Login({ status, canResetPassword }) {
             <h1 className="mb-2 h3">Welcome back</h1>
             <p className="mb-4">
                 New here?{' '}
-                <Link href={route('register')} className="underline text-gray-600 hover:text-gray-900">
+                <Link href={registerHref} className="underline text-gray-600 hover:text-gray-900" preserveScroll>
                     Create an account
                 </Link>
             </p>
 
             <form onSubmit={submit}>
+                <input type="hidden" name="redirect" value={data.redirect} />
+
                 <div>
                     <InputLabel htmlFor="email" value="Username or Email" />
                     <TextInput
@@ -79,29 +91,22 @@ export default function Login({ status, canResetPassword }) {
                     </label>
 
                     {canResetPassword && (
-                        <Link
-                            href={route('password.request')}
-                            className="text-sm text-gray-600 underline hover:text-gray-900"
-                        >
+                        <Link href={route('password.request')} className="text-sm text-gray-600 underline hover:text-gray-900" preserveScroll>
                             Forgot your password?
                         </Link>
                     )}
                 </div>
 
-                    <PrimaryButton className="btn btn-primary w-100 mb-0" disabled={processing}>
-                        Log in
-                    </PrimaryButton>
-                    
+                <PrimaryButton className="btn btn-primary w-100 mb-0" disabled={processing}>
+                    Log in
+                </PrimaryButton>
             </form>
 
-            {/* Divider */}
             <div className="position-relative my-4">
                 <hr />
-                <p className="small bg-mode position-absolute top-50 start-50 translate-middle px-2">
-                    Or sign in with
-                </p>
+                <p className="small bg-mode position-absolute top-50 start-50 translate-middle px-2">Or sign in with</p>
             </div>
-            {/* Social Buttons */}
+
             <div className="vstack gap-3">
                 <a href="#" className="btn btn-light mb-0">
                     <i className="fab fa-fw fa-google text-google-icon me-2"></i>Sign in with Google
@@ -110,12 +115,9 @@ export default function Login({ status, canResetPassword }) {
                     <i className="fab fa-fw fa-facebook-f text-facebook me-2"></i>Sign in with Facebook
                 </a>
             </div>
+
             <p className="mt-3 text-center text-sm">
-                ©2022{' '}
-                <a href="/" target="_blank" rel="noopener noreferrer">
-                    OtakuUpdates.
-                </a>{' '}
-                All rights reserved
+                ©2022 <a href="/" target="_blank" rel="noopener noreferrer">OtakuUpdates.</a> All rights reserved
             </p>
         </AuthLayout>
     );

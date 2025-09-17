@@ -9,36 +9,28 @@ use Inertia\Inertia;
 
 class LoginController extends Controller
 {
-    /**
-     * Show login page (GET /login)
-     * Accepts an optional ?redirect=/path-you-want-after-login (relative only).
-     */
+    // GET /login
     public function create(Request $request)
     {
-        // If a safe redirect is provided, store it in session so the login form can keep it.
+        // If a redirect query parameter exists, prefer it; otherwise, use previous URL
         $redirect = $request->query('redirect');
-        if ($this->isSafeRedirect($redirect)) {
-            // Save it in session so the form can include it as a hidden input if needed
-            $request->session()->put('auth.redirect', $redirect);
+        if ($redirect && $redirect !== route('login') && $redirect !== route('register')) {
+            $request->session()->put('url.intended', $redirect);
         } else {
-            // Otherwise try to remember the previous (safe) URL once (except login/register)
             $prev = url()->previous();
-            // Convert absolute previous (http://...) to a relative path if it's your own host
-            $prevPath = parse_url($prev, PHP_URL_PATH);
-            if ($this->isSafeRedirect($prevPath) && !in_array($prevPath, ['/login', '/register', '/nova/login'])) {
-                $request->session()->put('auth.redirect', $prevPath);
+            if (!in_array($prev, [route('login'), route('register')], true)) {
+                $request->session()->put('url.intended', $prev);
             }
         }
 
+        // Render the Inertia page
         return Inertia::render('Auth/Login', [
-            // Pass it down so your form can put it in a hidden field too
-            'redirect' => $request->session()->get('auth.redirect'),
+            // optional: pass it down if you want to read from props instead of location.search
+            'redirect' => $request->session()->get('url.intended', route('Home')),
         ]);
     }
 
-    /**
-     * Handle login form (POST /login)
-     */
+    // POST /login
     public function store(Request $request)
     {
         $credentials = $request->validate([
@@ -49,14 +41,18 @@ class LoginController extends Controller
         if (Auth::guard('web')->attempt($credentials, $request->boolean('remember'))) {
             $request->session()->regenerate();
 
-            // 1) Honor an explicit safe redirect param (from form or query)
-            $explicit = $request->input('redirect') ?: $request->session()->pull('auth.redirect');
-            if ($this->isSafeRedirect($explicit)) {
-                return redirect()->to($explicit);
+            // Priority: explicit form field -> previously intended -> Home
+            $fromForm = $request->input('redirect');
+            $fromIntended = $request->session()->pull('url.intended');
+
+            $target = $fromForm ?: $fromIntended ?: route('Home');
+
+            // Prevent loops back to login/register
+            if (in_array($target, [route('login'), route('register')], true)) {
+                $target = route('Home');
             }
 
-            // 2) Otherwise use Laravel's intended URL, fallback to Home
-            return redirect()->intended(route('Home'));
+            return redirect()->to($target);
         }
 
         return back()->withErrors([
@@ -71,25 +67,5 @@ class LoginController extends Controller
         $request->session()->regenerateToken();
 
         return redirect(route('Home'));
-    }
-
-    /**
-     * Only allow relative paths within this app, not full URLs.
-     */
-    protected function isSafeRedirect($url): bool
-    {
-        if (!$url || !is_string($url)) return false;
-
-        // Must start with a single slash, not //, and not contain CR/LF
-        if (!str_starts_with($url, '/')) return false;
-        if (str_starts_with($url, '//')) return false;
-        if (preg_match('#%0d|%0a#i', $url)) return false;
-
-        // Disallow redirecting to login/registration pages themselves to avoid loops
-        if (in_array($url, ['/login', '/register', '/nova/login'])) return false;
-
-        // Looks safe
-        return true;
-        // NOTE: If you run the app in a subfolder, you can further check allowed prefixes here.
     }
 }
