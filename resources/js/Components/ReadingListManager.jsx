@@ -61,7 +61,7 @@ export default function ReadingListManager({ series, userSeriesStatus }) {
       ) : (
         <div className="d-flex align-items-center">
           <img
-            src="/assets/images/addme.png"
+            src="/images/addme.png"
             alt="Add series"
             width="20"
             height="20"
