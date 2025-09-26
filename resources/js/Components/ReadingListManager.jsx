@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 
 export default function ReadingListManager({ series, userSeriesStatus }) {
   const [status, setStatus] = useState(userSeriesStatus || '');
@@ -17,12 +17,21 @@ export default function ReadingListManager({ series, userSeriesStatus }) {
   const handleChange = (e) => {
     const newStatus = e.target.value;
     setStatus(newStatus);
-    // TODO: Implement API call (using axios or Inertia’s useForm) to update reading list status.
+    // Save the new status via backend
+    if (newStatus) {
+      router.post(route('reading-list.store'), {
+        series_id: series.id,
+        status: newStatus,
+      });
+    }
   };
 
   const handleRemove = () => {
     setStatus('');
-    // TODO: Implement API call to remove series from reading list.
+    // Remove the series from the reading list via backend
+    router.post(route('reading-list.update'), {
+      series_id: series.id,
+    });
   };
 
   return (

@@ -17,7 +17,7 @@ class ReadingListController extends Controller
     {
         $data = $request->validate([
             'series_id' => 'required|exists:series,id',
-            'status' => 'required|string',
+            'status'    => 'required|string',
         ]);
 
         $series = Series::findOrFail($data['series_id']);
@@ -25,7 +25,7 @@ class ReadingListController extends Controller
         // Determine allowed statuses based on series->type
         $allowed = $this->allowedStatusesForType($series->type);
 
-        if (! in_array($data['status'], $allowed)) {
+        if (!in_array($data['status'], $allowed)) {
             return back()->withErrors([
                 'status' => 'Invalid status for this series type.',
             ]);
@@ -38,6 +38,22 @@ class ReadingListController extends Controller
         ]);
 
         return back()->with('success', 'Reading/Watching list updated!');
+    }
+
+    /**
+     * Detach a series from the user's reading list.
+     */
+    public function update(Request $request)
+    {
+        $data = $request->validate([
+            'series_id' => 'required|exists:series,id',
+        ]);
+
+        $series = Series::findOrFail($data['series_id']);
+        $user = Auth::user();
+        $user->readingList()->detach($series->id);
+
+        return back()->with('success', 'Series removed from reading list!');
     }
 
     /**

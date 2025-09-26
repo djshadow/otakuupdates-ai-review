@@ -10,22 +10,31 @@ class UserProfileController extends Controller
 {
     public function show(User $user)
     {
-        // Example eager loading relationships
-        // $user->load('series', 'reviews', 'readingList');
-        // For now, we do a minimal approach
+        // Load the user's reading list and group by status
+        $readingListItems = $user->readingLists()->get();
+        $readingLists = $readingListItems
+            ->groupBy(function ($series) {
+                return $series->pivot->status;
+            })
+            ->map(function ($group) {
+                return $group->map(function ($series) {
+                    return [
+                        'id'    => $series->id,
+                        'title' => $series->title,
+                        'slug'  => $series->slug,
+                    ];
+                })->values();
+            })->toArray();
 
-        // We might also filter out private data if privacy settings are set
         return Inertia::render('Users/PublicProfile', [
             'user' => [
-                'id'      => $user->id,
-                'name'    => $user->name,
-                'avatar'  => $user->avatar,
-                'timezone'=> $user->timezone,
-                // Show more if allowed by user privacy
+                'id'       => $user->id,
+                'name'     => $user->name,
+                'avatar'   => $user->avatar,
+                'timezone' => $user->timezone,
+                // Add more public user info here if needed
             ],
-            // If you want to pass series or reviews, do so here
-            // 'series' => $user->series,
-            // 'reviews'=> $user->reviews,
+            'readingLists' => $readingLists,
         ]);
     }
 }
