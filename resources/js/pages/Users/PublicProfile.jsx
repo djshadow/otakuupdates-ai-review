@@ -3,15 +3,17 @@ import { Head, Link } from '@inertiajs/react';
 import Layout from '@/Layouts/Layout';
 
 export default function PublicProfile({ user, readingLists }) {
+  // Human-friendly labels
   const listDisplayNames = {
     plan_to_read: 'Plan to Read',
     reading: 'Reading',
     completed: 'Completed',
-    on_hold: 'On-Hold',
+    on_hold: 'On‑Hold',
     dropped: 'Dropped',
     plan_to_watch: 'Plan to Watch',
-    watching: 'Watching'
+    watching: 'Watching',
   };
+
   const statuses = readingLists ? Object.keys(readingLists) : [];
 
   return (
@@ -31,11 +33,11 @@ export default function PublicProfile({ user, readingLists }) {
         )}
 
         {statuses.length > 0 ? (
-          statuses.map(status => (
+          statuses.map((status) => (
             <div key={status} className="mb-4">
               <h3>{listDisplayNames[status] || status}</h3>
               <ul>
-                {readingLists[status].map(series => (
+                {readingLists[status].map((series) => (
                   <li key={series.id}>
                     <Link href={route('series.show', series.slug)}>
                       {series.title}
