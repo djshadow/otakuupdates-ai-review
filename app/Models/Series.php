@@ -154,8 +154,16 @@ class Series extends Model
         if (Str::startsWith($this->image, '/storage/')) {
             return asset(ltrim($this->image, '/'));
         }
-        // Use Storage facade to build a URL for files stored on the configured disk
-        return Storage::url($this->image);
+        // For any non‑external path, generate a URL via the public disk.
+        // Some static analyzers type Storage::disk() as a Filesystem contract without url(),
+        // so we cast via a docblock to FilesystemAdapter and provide a fallback.
+        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
+        $disk = Storage::disk('public');
+        if (method_exists($disk, 'url')) {
+            return $disk->url($this->image);
+        }
+        // Fallback: build URL pointing to the storage symlink
+        return asset('storage/' . ltrim($this->image, '/'));
     }
 
     /**
