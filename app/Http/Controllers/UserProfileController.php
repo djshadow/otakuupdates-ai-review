@@ -35,12 +35,13 @@ class UserProfileController extends Controller
                 ->where('series_id', $series->id)
                 ->select('rating', 'body', 'progress')
                 ->first();
+            $reviewBody = $review && $review->body ? strip_tags($review->body) : null;
             $detailedReadingLists[$status][] = [
                 'id'     => $series->id,
                 'title'  => $series->title,
                 'slug'   => $series->slug,
                 'rating' => $review->rating ?? null,
-                'review' => $review->body ?? null,
+                'review' => $reviewBody ?? null,
                 // Capture progress (e.g. "v2", "c123") from the review if present
                 'progress' => $review->progress ?? null,
             ];
@@ -147,7 +148,7 @@ class UserProfileController extends Controller
                     'series_title'=> optional($r->series)->title,
                     'series_slug' => optional($r->series)->slug,
                     'rating'      => $r->rating,
-                    'content'     => $r->body,
+                    'content'     => $r->body ? strip_tags($r->body) : null,
                     'created_at'  => optional($r->created_at)->format('Y-m-d'),
                 ];
             })
