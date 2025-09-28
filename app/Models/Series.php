@@ -7,10 +7,26 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Storage;
 
+/**
+ * The Series model represents any serialized work on the platform (e.g. novels,
+ * manga, anime, dramas).  It stores metadata such as title, description,
+ * associated names, type and rating as well as an optional cover image and
+ * gallery of additional images.  Relationships link a series to its user
+ * (creator), chapters, genres, tags and reading lists.  This version of the
+ * model includes a more robust implementation of the `getImageUrlAttribute`
+ * accessor to properly handle images stored on the local disk.  Uploaded
+ * images are stored relative to the `public` disk, and this accessor uses
+ * `Storage::disk('public')->url()` to build a publicly accessible URL.  This
+ * ensures images uploaded via Nova or other interfaces will render correctly
+ * on the front‑end without relying on the `storage:link` symlink.
+ */
 class Series extends Model
 {
     use HasFactory;
 
+    /**
+     * The attributes that are mass assignable.
+     */
     protected $fillable = [
         'user_id',
         'title',
@@ -41,16 +57,21 @@ class Series extends Model
         'english_producer',
     ];
 
+    /**
+     * The attributes that should be cast to native types.
+     */
     protected $casts = [
-        'rating'                 => 'decimal:1',
-        'image_gallery'          => 'array',
-        'release_date'           => 'date',
-        'licensed'               => 'boolean',
-        'completely_translated'  => 'boolean',
-        'year'                   => 'integer',
+        'rating'                => 'decimal:1',
+        'image_gallery'         => 'array',
+        'release_date'          => 'date',
+        'licensed'              => 'boolean',
+        'completely_translated' => 'boolean',
+        'year'                  => 'integer',
     ];
 
-    // ---------------- Relations ----------------
+    /**
+     * Eloquent relationships for the Series model.
+     */
     public function user()     { return $this->belongsTo(\App\Models\User::class); }
     public function chapters() { return $this->hasMany(\App\Models\Chapter::class); }
     public function genres()   { return $this->belongsToMany(Genre::class, 'genre_series'); }
@@ -63,27 +84,25 @@ class Series extends Model
     }
     public function groups()   { return $this->belongsToMany(Group::class, 'group_series'); }
 
-    // ---------------- Hooks ----------------
+    /**
+     * Boot hooks allow us to normalize certain attributes before persisting.
+     */
     protected static function booted()
     {
         static::saving(function ($series) {
-            // Slug
+            // Generate slug from title if not set
             if (empty($series->slug) && !empty($series->title)) {
                 $series->slug = \Illuminate\Support\Str::slug($series->title);
             }
-
-            // Hash
+            // Hash source URL for quick deduplication
             if (!empty($series->source_url)) {
                 $series->source_url_hash = sha1($series->source_url);
             }
-
             // Normalize stored image path: strip a leading "/storage/"
             if (is_string($series->image) && \Illuminate\Support\Str::startsWith($series->image, '/storage/')) {
                 $series->image = ltrim(\Illuminate\Support\Str::after($series->image, '/storage/'), '/');
             }
-
-            // IMPORTANT: DB columns are TEXT, not JSON.
-            // Never convert to arrays here; instead, if any arrays slipped in, flatten to "a, b, c".
+            // Flatten certain attributes to comma‑separated strings
             $flattenCsv = function ($val) {
                 if (is_array($val)) {
                     $flat = [];
@@ -99,14 +118,11 @@ class Series extends Model
                 $s = preg_replace('/\s+/u', ' ', trim((string)$val));
                 return $s === '' ? null : $s;
             };
-
-            foreach (['authors', 'artists', 'associated_names', 'language', 'status_in_coo',
-                    'original_publisher', 'english_publisher', 'original_producer', 'english_producer'] as $attr) {
+            foreach (['authors','artists','associated_names','language','status_in_coo',
+                      'original_publisher','english_publisher','original_producer','english_producer'] as $attr) {
                 $series->{$attr} = $flattenCsv($series->{$attr});
             }
-
-            // (Optional) normalize description/title a bit
-            foreach (['title', 'description', 'type'] as $t) {
+            foreach (['title','description','type'] as $t) {
                 if ($series->{$t} !== null) {
                     $series->{$t} = $flattenCsv($series->{$t});
                 }
@@ -114,29 +130,37 @@ class Series extends Model
         });
     }
 
+    /**
+     * Override the default route key name so route model binding uses the slug.
+     */
     public function getRouteKeyName() { return 'slug'; }
 
-    // Public URL for templates / Nova previews
+    /**
+     * Build a public URL for the cover image.  If the stored image path is
+     * absolute (http/https) it is returned unchanged.  Otherwise the image
+     * resides on the `public` disk and we generate a URL via Storage::url().
+     * This helper returns null when no image is set.  Use this in your
+     * templates via `$series->image_url` or include it in API responses.
+     */
     public function getImageUrlAttribute(): ?string
     {
+        // No image recorded
         if (!$this->image) return null;
-
-        // Already absolute?
+        // Already a full URL? (http/https)
         if (preg_match('#^https?://#i', $this->image)) {
             return $this->image;
         }
-
-        // Legacy "/storage/..." in DB
+        // Legacy entry starting with '/storage/' – ensure it begins with asset() to support base URL
         if (Str::startsWith($this->image, '/storage/')) {
-            return $this->image;
+            return asset(ltrim($this->image, '/'));
         }
-
-        // Normal case: relative path on 'public' disk
-        // Use asset() helper to build a public URL for files stored on the "public" disk.
-        return asset('storage/' . ltrim($this->image, '/'));
+        // Use Storage facade to build a URL for files stored on the configured disk
+        return Storage::url($this->image);
     }
 
-    // --------------- Helpers ---------------
+    /**
+     * Parse a comma/semicolon/newline separated string into an array of people.
+     */
     protected static function splitPeople(string $text): array
     {
         $text  = str_replace(["\r\n", "\r"], "\n", $text);

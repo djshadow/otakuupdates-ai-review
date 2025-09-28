@@ -26,7 +26,7 @@ class UserProfileController extends Controller
                 })->values();
             })->toArray();
 
-        return Inertia::render('Users/PublicProfile', [
+        return Inertia::render('User/PublicProfile', [
             'user' => [
                 'id'       => $user->id,
                 'name'     => $user->name,

@@ -1,7 +1,7 @@
 <?php
 
 use App\Http\Controllers\ProfileController;
-use App\Http\Controllers\UserProfileController;   // for /users/{user}
+use App\Http\Controllers\UserProfileController;   // for /user/{user}
 use App\Http\Controllers\AccountSettingsController; // if you still want /account
 use App\Http\Controllers\HomeController;
 use App\Http\Controllers\SeriesController;
@@ -15,7 +15,6 @@ use App\Http\Controllers\ProblemController;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\FeedBrowserController;
 use App\Http\Controllers\ExternalLinkController;
-use App\Http\Controllers\MediaController;
 use App\Http\Controllers\Admin\FeedSourceController;
 use App\Http\Controllers\Admin\ReleaseModerationController;
 use App\Http\Controllers\Admin\SelectorController;  // <-- used for the preview endpoint
@@ -44,7 +43,7 @@ Route::middleware('guest')->group(function () {
 
 Route::get('/nova/login', fn () => redirect('/login'))->name('nova.login.fallback');
 
-Route::get('/media/{path}', [MediaController::class, 'show'])
+Route::get('/media/{path}', [\App\Http\Controllers\MediaController::class, 'show'])
     ->where('path', '.*')
     ->name('media.show');
 
@@ -101,7 +100,6 @@ Route::middleware(['auth', 'role:admin'])->prefix('admin')->name('admin.')->grou
 
     Route::put   ('/items/releases/{release}',[\App\Http\Controllers\Admin\ItemCrudController::class, 'updateRelease'])->name('admin.items.releases.update');
     Route::delete('/items/releases/{release}',[\App\Http\Controllers\Admin\ItemCrudController::class, 'destroyRelease'])->name('admin.items.releases.destroy');
-
 });
 
 /*
@@ -137,7 +135,8 @@ Route::middleware(['auth', 'role:admin|moderator'])->group(function () {
 | Additional Custom Routes from Old Project
 |------------------------------------------------------------------------------
 */
-Route::get('/users/{user}/{slug?}', [UserProfileController::class, 'show'])->name('users.show');
+// NOTE: Changed from /users/... to /user/... and renamed route to user.show
+Route::get('/user/{user}/{slug?}', [UserProfileController::class, 'show'])->name('user.show');
 
 Route::get('/review-guidelines', function () {
     return Inertia::render('Static/ReviewGuidelines');
@@ -161,11 +160,10 @@ Route::get('/series/{series}/edit', [SeriesController::class, 'edit'])
 Route::post('/series/{series}', [SeriesController::class, 'update'])
     ->middleware('auth')
     ->name('series.update');
-    // allow rating without writing a review
+// allow rating without writing a review
 Route::post('/series/{series}/rate', [ReviewController::class, 'rate'])
     ->middleware('auth')
     ->name('reviews.rate');
-
 
 /*
    GROUPS
@@ -202,7 +200,6 @@ Route::get('/extok/{code}', [ExternalLinkController::class, 'redirect'])->name('
 /*
    REVIEWS
 */
-// REVIEWS
 Route::middleware('auth')->group(function () {
     Route::post('/reviews', [ReviewController::class, 'store'])
         ->name('reviews.store');
@@ -213,7 +210,6 @@ Route::middleware('auth')->group(function () {
     Route::post('/reviews/{review}/like', [ReviewController::class, 'toggleLike'])
         ->name('reviews.like');
 });
-
 
 /*
    READING LIST

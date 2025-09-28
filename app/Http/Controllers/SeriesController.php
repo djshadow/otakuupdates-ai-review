@@ -9,6 +9,17 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
+/**
+ * Controller for managing series CRUD actions and public listings.
+ *
+ * This class has been updated to correctly store uploaded cover images
+ * into the Series model's `image` attribute.  The Nova configuration
+ * expects the image to be stored on the `public` disk under the
+ * `series/` directory, and the Series model includes an accessor
+ * (`image_url`) to generate a public URL.  Previously this controller
+ * wrote to a non‑existent `cover_image` attribute with a `/storage/` prefix,
+ * which prevented locally uploaded images from showing on the front end.
+ */
 class SeriesController extends Controller
 {
     public function index(Request $request)
@@ -69,15 +80,18 @@ class SeriesController extends Controller
         ]);
 
         $series = new Series();
-        $series->user_id    = Auth::id();
-        $series->approved   = false;
-        $series->title      = $data['title'];
-        $series->type       = $data['type'];
-        $series->description= $data['description'] ?? null;
+        $series->user_id     = Auth::id();
+        $series->approved    = false;
+        $series->title       = $data['title'];
+        $series->type        = $data['type'];
+        $series->description = $data['description'] ?? null;
 
+        // Save uploaded cover image into the Series model's `image` attribute.
+        // We store only the relative path (without leading `/storage/`) so that
+        // Series::getImageUrlAttribute() can generate the public URL correctly.
         if (!empty($data['cover_image'])) {
-            $path = $request->file('cover_image')->store('covers', 'public');
-            $series->cover_image = '/storage/' . $path;
+            $path = $request->file('cover_image')->store('series', 'public');
+            $series->image = $path;
         }
 
         $series->save();
@@ -109,12 +123,9 @@ class SeriesController extends Controller
             ->where('series_id', $series->id);
 
         // Hide auto-hidden reviews for normal users
-        $user = Auth::user();
-        // Determine moderator/admin status without relying on undefined hasRole() helper.
-        // If your User model uses a different approach (e.g. roles relation or is_admin flag),
-        // adjust the check below accordingly.
+        $user     = Auth::user();
         $userRole = $user->role ?? null;
-        $isMod = $user && in_array($userRole, ['admin', 'moderator'], true);
+        $isMod    = $user && in_array($userRole, ['admin', 'moderator'], true);
         if (!$isMod) {
             $reviewsQuery->where('hidden', false);
         }
@@ -131,8 +142,8 @@ class SeriesController extends Controller
         // Mark liked_by_me for current user
         if ($user) {
             $likedIds = ReviewLike::where('user_id', $user->id)
-                                ->whereIn('review_id', $reviews->pluck('id'))
-                                ->pluck('review_id')->all();
+                ->whereIn('review_id', $reviews->pluck('id'))
+                ->pluck('review_id')->all();
             foreach ($reviews as $rev) {
                 $rev->liked_by_me = in_array($rev->id, $likedIds);
             }
@@ -158,17 +169,17 @@ class SeriesController extends Controller
         if (empty($series->rating)) {
             $series->setAttribute('rating', $avg);
         }
-        $myReview = $user 
-            ? Review::where('series_id', $series->id)->where('user_id', $user->id)->first() 
+        $myReview = $user
+            ? Review::where('series_id', $series->id)->where('user_id', $user->id)->first()
             : null;
 
         // Include an auth user info with mod flag
         $authUserData = null;
         if ($user) {
             $authUserData = [
-                'id'   => $user->id,
-                'name' => $user->name,
-                'isModerator' => $isMod  // flag for frontend to show mod controls
+                'id'         => $user->id,
+                'name'       => $user->name,
+                'isModerator' => $isMod,  // flag for frontend to show mod controls
             ];
         }
 
@@ -194,16 +205,14 @@ class SeriesController extends Controller
             }
         }
 
-        $user = Auth::user();
-
         return Inertia::render('Series/Show', [
             'series'          => $series,
             'chapters'        => $series->chapters,
-            'reviews'         => $reviews,     // reviews FIRST in UI, per your request
-            'myReview'        => $myReview,    // if present, lock editor and show banner
+            'reviews'         => $reviews,      // reviews FIRST in UI
+            'myReview'        => $myReview,     // if present, lock editor and show banner
             'userPivotStatus' => $userPivotStatus,
             'sort'            => $sort,
-            'auth'            => ['user' => $user ? ['id' => $user->id, 'name' => $user->name] : null], // used by frontend
+            'auth'            => ['user' => $authUserData],
         ]);
     }
 
@@ -223,17 +232,19 @@ class SeriesController extends Controller
             'cover_image' => 'nullable|image|max:2048',
         ]);
 
-        $series->title = $data['title'];
-        $series->type  = $data['type'];
+        $series->title       = $data['title'];
+        $series->type        = $data['type'];
         $series->description = $data['description'] ?? $series->description;
 
+        // Update the cover image if one is provided.
         if (!empty($data['cover_image'])) {
-            $path = $request->file('cover_image')->store('covers', 'public');
-            $series->cover_image = '/storage/' . $path;
+            $path = $request->file('cover_image')->store('series', 'public');
+            $series->image = $path;
         }
 
         $series->save();
 
-        return redirect()->route('series.show', $series->id)->with('success', 'Series updated!');
+        return redirect()->route('series.show', $series->id)
+            ->with('success', 'Series updated!');
     }
 }
