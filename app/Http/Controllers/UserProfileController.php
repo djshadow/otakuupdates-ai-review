@@ -9,6 +9,7 @@ use App\Models\Group;
 use App\Models\Review;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * UserProfileController
@@ -44,10 +45,26 @@ class UserProfileController extends Controller
         }
 
         // 2. Compute contribution statistics
+        //
+        // Not all tables may contain a `user_id` column.  For example, on
+        // some deployments the `series`, `chapters` or `groups` tables
+        // were created without a `user_id` field, which would cause a
+        // database error when attempting to query on that column.  To
+        // guard against this, each stat check is wrapped in a
+        // Schema::hasColumn call.  If the column does not exist, the
+        // corresponding count defaults to 0.  See migrations such as
+        // 2025_03_11_091944_add_user_id_and_approved_to_groups.php for
+        // columns that may be missing on older installs.
         $stats = [
-            'added_series'   => Series::where('user_id', $user->id)->count(),
-            'added_releases' => Chapter::where('user_id', $user->id)->count(),
-            'added_groups'   => Group::where('user_id', $user->id)->count(),
+            'added_series'   => Schema::hasColumn('series', 'user_id')
+                ? Series::where('user_id', $user->id)->count()
+                : 0,
+            'added_releases' => Schema::hasColumn('chapters', 'user_id')
+                ? Chapter::where('user_id', $user->id)->count()
+                : 0,
+            'added_groups'   => Schema::hasColumn('groups', 'user_id')
+                ? Group::where('user_id', $user->id)->count()
+                : 0,
             'series_edits'   => 0, // Edit tracking not implemented
             'series_reviews' => Review::where('user_id', $user->id)->count(),
             'series_ratings' => Review::where('user_id', $user->id)->whereNotNull('rating')->count(),
@@ -55,45 +72,51 @@ class UserProfileController extends Controller
 
         // 3. Build recent activity logs (newest first)
         $activities = collect();
-        // Series additions
-        $recentSeries = Series::where('user_id', $user->id)
-            ->orderBy('created_at', 'desc')
-            ->take(10)
-            ->get();
-        foreach ($recentSeries as $s) {
-            $activities->push([
-                'date'   => optional($s->created_at)->format('Y-m-d'),
-                'action' => 'Added New Series',
-                'detail' => $s->title,
-            ]);
+        // Series additions (only if the series table has a user_id column)
+        if (Schema::hasColumn('series', 'user_id')) {
+            $recentSeries = Series::where('user_id', $user->id)
+                ->orderBy('created_at', 'desc')
+                ->take(10)
+                ->get();
+            foreach ($recentSeries as $s) {
+                $activities->push([
+                    'date'   => optional($s->created_at)->format('Y-m-d'),
+                    'action' => 'Added New Series',
+                    'detail' => $s->title,
+                ]);
+            }
         }
-        // Release additions
-        $recentChapters = Chapter::where('user_id', $user->id)
-            ->with('series')
-            ->orderBy('created_at', 'desc')
-            ->take(10)
-            ->get();
-        foreach ($recentChapters as $c) {
-            $seriesTitle = $c->series ? $c->series->title : 'Unknown';
-            $activities->push([
-                'date'   => optional($c->created_at)->format('Y-m-d'),
-                'action' => 'Added New Release',
-                'detail' => $seriesTitle . ' c' . $c->chapter_number,
-            ]);
+        // Release additions (only if the chapters table has a user_id column)
+        if (Schema::hasColumn('chapters', 'user_id')) {
+            $recentChapters = Chapter::where('user_id', $user->id)
+                ->with('series')
+                ->orderBy('created_at', 'desc')
+                ->take(10)
+                ->get();
+            foreach ($recentChapters as $c) {
+                $seriesTitle = $c->series ? $c->series->title : 'Unknown';
+                $activities->push([
+                    'date'   => optional($c->created_at)->format('Y-m-d'),
+                    'action' => 'Added New Release',
+                    'detail' => $seriesTitle . ' c' . $c->chapter_number,
+                ]);
+            }
         }
-        // Group additions
-        $recentGroups = Group::where('user_id', $user->id)
-            ->orderBy('created_at', 'desc')
-            ->take(10)
-            ->get();
-        foreach ($recentGroups as $g) {
-            $activities->push([
-                'date'   => optional($g->created_at)->format('Y-m-d'),
-                'action' => 'Added New Group',
-                'detail' => $g->name,
-            ]);
+        // Group additions (only if the groups table has a user_id column)
+        if (Schema::hasColumn('groups', 'user_id')) {
+            $recentGroups = Group::where('user_id', $user->id)
+                ->orderBy('created_at', 'desc')
+                ->take(10)
+                ->get();
+            foreach ($recentGroups as $g) {
+                $activities->push([
+                    'date'   => optional($g->created_at)->format('Y-m-d'),
+                    'action' => 'Added New Group',
+                    'detail' => $g->name,
+                ]);
+            }
         }
-        // Review additions
+        // Review additions (reviews table always has user_id)
         $recentReviews = Review::where('user_id', $user->id)
             ->with('series')
             ->orderBy('created_at', 'desc')
@@ -133,11 +156,12 @@ class UserProfileController extends Controller
         $listFollowing = [];
 
         // 6. Compose the Inertia response
-        return Inertia::render('PublicProfile', [
+        return Inertia::render('User/PublicProfile', [
             'user' => [
                 'id'        => $user->id,
                 'name'      => $user->name,
                 'avatar'    => $user->avatar,
+                'timezone'  => $user->timezone,
                 'join_date' => optional($user->created_at)->format('Y-m-d'),
                 'rank'      => $user->rank ?? null,
             ],
