@@ -110,7 +110,7 @@ export default function Show({ Group }) {
                         <small className="me-2">Followed by</small>
                         <div className="d-flex">
                           {displayedFollowers.map((follower) => (
-                            <Link key={follower.id} href={route('users.show', follower.id)} title={follower.name}>
+                            <Link key={follower.id} href={route('user.show', follower.id)} title={follower.name}>
                               <img
                                 src={follower.avatar}
                                 alt={follower.name}

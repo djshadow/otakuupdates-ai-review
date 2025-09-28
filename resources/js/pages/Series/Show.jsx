@@ -140,8 +140,12 @@ export default function SeriesShow() {
               <div className="col-md-4">
                 <div data-sticky data-margin-top="80" data-sticky-for="992">
                   <div className="card shadow">
-                    {series?.image && (
-                      <img src={series.image.url} alt={series.image.alt} className="card-img-top" />
+                    {series?.image_url && (
+                      <img
+                        src={series.image_url}
+                        alt={series.series_name || series.title}
+                        className="card-img-top"
+                      />
                     )}
                   </div>
 

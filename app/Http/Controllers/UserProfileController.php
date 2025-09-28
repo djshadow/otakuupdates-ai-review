@@ -33,7 +33,7 @@ class UserProfileController extends Controller
             // Fetch the user's review for this series, if any
             $review = Review::where('user_id', $user->id)
                 ->where('series_id', $series->id)
-                ->select('rating', 'body')
+                ->select('rating', 'body', 'progress')
                 ->first();
             $detailedReadingLists[$status][] = [
                 'id'     => $series->id,
@@ -41,6 +41,8 @@ class UserProfileController extends Controller
                 'slug'   => $series->slug,
                 'rating' => $review->rating ?? null,
                 'review' => $review->body ?? null,
+                // Capture progress (e.g. "v2", "c123") from the review if present
+                'progress' => $review->progress ?? null,
             ];
         }
 

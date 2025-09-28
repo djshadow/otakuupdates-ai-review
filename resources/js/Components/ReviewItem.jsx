@@ -156,7 +156,7 @@ export default function ReviewItem({ review, canEdit = false, canModerate = fals
                     <span className="ms-1">{review.rating ?? 0}/5</span>
                   </div>
                   {review.user?.id && (
-                    <Link href={route('users.show', review.user.id)} className="text-decoration-none">
+                    <Link href={route('user.show', review.user.id)} className="text-decoration-none">
                       Other reviews by this user
                     </Link>
                   )}

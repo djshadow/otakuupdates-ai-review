@@ -137,7 +137,12 @@ function ReadingListSection({ data, statusLabels }) {
                         {series.title}
                       </Link>
                     </td>
-                    <td>{statusLabels[status] || status.replace(/_/g, ' ')}</td>
+                    <td>
+                      {/* Show review progress if present; otherwise fall back to the status label */}
+                      {series.progress
+                        ? series.progress
+                        : statusLabels[status] || status.replace(/_/g, ' ')}
+                    </td>
                     <td>{series.rating != null ? series.rating.toFixed(1) : '—'}</td>
                     <td>{series.review ? series.review.substring(0, 100) + (series.review.length > 100 ? '…' : '') : '—'}</td>
                   </tr>
