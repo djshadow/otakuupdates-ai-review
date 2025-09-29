@@ -15,10 +15,19 @@ use App\Http\Controllers\ProblemController;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\FeedBrowserController;
 use App\Http\Controllers\ExternalLinkController;
+use App\Http\Controllers\RandomSeriesController;
+use App\Http\Controllers\SeriesFinderController;
+use App\Http\Controllers\SeriesListingController;
+use App\Http\Controllers\SeriesRankingController;
+use App\Http\Controllers\LatestSeriesController;
+use App\Http\Controllers\RecommendationController;
+use App\Http\Controllers\GenreController;
+use App\Http\Controllers\TagController;
 use App\Http\Controllers\Admin\FeedSourceController;
 use App\Http\Controllers\Admin\ReleaseModerationController;
 use App\Http\Controllers\Admin\SelectorController;  // <-- used for the preview endpoint
 use App\Http\Controllers\Admin\SelectorPreviewController;
+use App\Http\Controllers\MediaController;
 
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Route;
@@ -43,7 +52,7 @@ Route::middleware('guest')->group(function () {
 
 Route::get('/nova/login', fn () => redirect('/login'))->name('nova.login.fallback');
 
-Route::get('/media/{path}', [\App\Http\Controllers\MediaController::class, 'show'])
+Route::get('/media/{path}', [MediaController::class, 'show'])
     ->where('path', '.*')
     ->name('media.show');
 
@@ -138,9 +147,108 @@ Route::middleware(['auth', 'role:admin|moderator'])->group(function () {
 // NOTE: Changed from /users/... to /user/... and renamed route to user.show
 Route::get('/user/{user}/{slug?}', [UserProfileController::class, 'show'])->name('user.show');
 
+// Temporary redirect for legacy /users/{user} URLs.
+// This ensures old links using the plural path still resolve to the
+// new singular route.  The {slug?} segment is optional and preserved.
+Route::get('/users/{user}/{slug?}', function ($user, $slug = null) {
+    return redirect()->route('user.show', ['user' => $user, 'slug' => $slug]);
+});
+
 Route::get('/review-guidelines', function () {
     return Inertia::render('Static/ReviewGuidelines');
 })->name('review.guidelines');
+
+/*
+ |------------------------------------------------------------------------------
+ | Random Series
+ |------------------------------------------------------------------------------
+ |
+ | Provides a way for users to discover a random approved series across all
+ | mediums (anime, manga, drama, novel).  When visiting /random-series,
+ | the controller selects a single series at random and redirects to its
+ | detail page.  If no approved series exist, a 404 will be thrown.
+ */
+Route::get('/random-series', [RandomSeriesController::class, 'show'])
+    ->name('series.random');
+
+/*
+ |------------------------------------------------------------------------------
+ | Series Finder
+ |------------------------------------------------------------------------------
+ |
+ | Advanced search page that allows users to filter series by title,
+ | type, genre(s), tag(s) and minimum rating.  This page returns a
+ | paginated list of approved series matching the selected criteria.
+ */
+Route::get('/series-finder', [SeriesFinderController::class, 'index'])
+    ->name('series.finder');
+
+/*
+ |------------------------------------------------------------------------------
+ | Series Listing
+ |------------------------------------------------------------------------------
+ | Provides an alphabetic listing of all approved series across every medium.
+ | Users can filter by title, type or the first letter of the title.  The
+ | results are paginated.  See SeriesListingController for details.
+ */
+Route::get('/series-listing', [SeriesListingController::class, 'index'])
+    ->name('series.listing');
+
+/*
+ |------------------------------------------------------------------------------
+ | Series Ranking
+ |------------------------------------------------------------------------------
+ | Displays series ordered by their average review rating.  Only series with
+ | at least one review will appear.  Users can filter the ranking by
+ | medium.  See SeriesRankingController for details.
+ */
+Route::get('/series-ranking', [SeriesRankingController::class, 'index'])
+    ->name('series.ranking');
+
+/*
+ |------------------------------------------------------------------------------
+ | Latest Series
+ |------------------------------------------------------------------------------
+ | Shows the newest approved series on the platform, ordered by creation
+ | date.  Users can filter by medium.  See LatestSeriesController.
+ */
+Route::get('/latest-series', [LatestSeriesController::class, 'index'])
+    ->name('series.latest');
+
+/*
+ |------------------------------------------------------------------------------
+ | Recommendation Lists
+ |------------------------------------------------------------------------------
+ | Presents trending recommendations based on how many readers have added a
+ | series to their reading lists.  Optionally filtered by medium.
+ | See RecommendationController.
+ */
+Route::get('/recommendation-lists', [RecommendationController::class, 'index'])
+    ->name('series.recommendations');
+
+/*
+ |------------------------------------------------------------------------------
+ | Genre Index and Show
+ |------------------------------------------------------------------------------
+ | Lists all genres along with the number of associated series.  Each
+ | individual genre page lists the series belonging to that genre.
+ */
+Route::get('/genres', [GenreController::class, 'index'])
+    ->name('genres.index');
+Route::get('/genre/{slug}', [GenreController::class, 'show'])
+    ->name('genres.show');
+
+/*
+ |------------------------------------------------------------------------------
+ | Tag Index and Show
+ |------------------------------------------------------------------------------
+ | Lists all tags with counts of associated series.  Each tag page
+ | displays the series tagged with that term.  Users can filter by medium.
+ */
+Route::get('/tags', [TagController::class, 'index'])
+    ->name('tags.index');
+Route::get('/tag/{slug}', [TagController::class, 'show'])
+    ->name('tags.show');
 
 /*
    SERIES
