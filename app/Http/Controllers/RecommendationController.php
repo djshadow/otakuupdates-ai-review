@@ -26,21 +26,18 @@ class RecommendationController extends Controller
     {
         $query = Series::query()->where('approved', true);
 
-        // Filter by type (medium) if provided
         if ($type = $request->query('type')) {
             $query->where('type', $type);
         }
 
-        // Count how many users have this series in their reading list
-        $query->withCount('readers');
+        // Only include series that have at least one reader
+        $query->whereHas('readers');
 
-        // Also compute the average rating for additional context
+        // Get the readers_count and average rating
+        $query->withCount('readers');
         $query->withAvg('reviews', 'rating');
 
-        // Only include series with at least one reader
-        $query->where('readers_count', '>', 0);
-
-        // Order by number of readers desc, then by average rating desc, then by title
+        // Order by readers count desc, then rating desc, then title
         $query->orderByDesc('readers_count');
         $query->orderByDesc('reviews_avg_rating');
         $query->orderBy('title');
@@ -50,6 +47,11 @@ class RecommendationController extends Controller
             ->with(['genres:genres.id,name,slug', 'tags:tags.id,name,slug'])
             ->paginate(30)
             ->withQueryString();
+
+        // Append image_url so the front-end can display cover images
+        $seriesList->getCollection()->each(function ($series) {
+            $series->append('image_url');
+        });
 
         $types = [
             'anime', 'donghua', 'aeni', 'manga', 'manhua', 'manhwa',

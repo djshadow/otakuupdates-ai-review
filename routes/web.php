@@ -168,7 +168,7 @@ Route::get('/review-guidelines', function () {
  | the controller selects a single series at random and redirects to its
  | detail page.  If no approved series exist, a 404 will be thrown.
  */
-Route::get('/random-series', [RandomSeriesController::class, 'show'])
+Route::get('/random-series', [RandomSeriesController::class, 'index'])
     ->name('series.random');
 
 /*
