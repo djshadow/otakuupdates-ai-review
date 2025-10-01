@@ -1,5 +1,4 @@
 <?php
-
 namespace App\Http\Controllers;
 
 use App\Models\Series;
@@ -10,92 +9,60 @@ use Inertia\Inertia;
 
 class RandomSeriesController extends Controller
 {
-    /**
-     * Show one random approved series on the page (like NU Random Novel).
-     * Supports filters: type, genre (slug or id), tag (slug or id).
-     */
     public function index(Request $request)
     {
-        $typeParam  = trim((string) $request->query('type', ''));
-        $genreParam = trim((string) $request->query('genre', '')); // slug or id
-        $tagParam   = trim((string) $request->query('tag', ''));   // slug or id
+        $type  = trim((string)$request->query('type',''));
+        $genre = trim((string)$request->query('genre',''));
+        $tag   = trim((string)$request->query('tag',''));
 
-        // Base query: approved only, with helpful aggregates
         $base = Series::query()
-            ->where('approved', true)
-            ->with(['genres:id,name,slug', 'tags:id,name,slug'])
-            ->withAvg('reviews', 'rating')
-            ->withCount('readers');
+            ->where('approved', 1)
+            ->leftJoin('series_metrics as sm', 'sm.series_id', '=', 'series.id')
+            ->with(['genres:id,name,slug','tags:id,name,slug'])
+            ->select(['series.*','sm.readers_count','sm.reviews_avg_rating']);
 
-        // Helper to add flexible genre filter (slug or id)
-        $applyGenre = function ($q) use ($genreParam) {
-            if ($genreParam === '') return;
-            $isId = ctype_digit($genreParam);
-            $q->whereHas('genres', function ($sub) use ($genreParam, $isId) {
-                $isId
-                    ? $sub->where('genres.id', (int) $genreParam)
-                    : $sub->where('genres.slug', $genreParam);
+        $applyGenre = function($q) use ($genre) {
+            if ($genre === '') return;
+            $q->whereExists(function($sub) use ($genre) {
+                $sub->from('genre_series')
+                    ->join('genres','genres.id','=','genre_series.genre_id')
+                    ->whereColumn('genre_series.series_id','series.id')
+                    ->when(ctype_digit($genre),
+                        fn($qq)=>$qq->where('genres.id',(int)$genre),
+                        fn($qq)=>$qq->where('genres.slug',$genre)
+                    );
             });
         };
-        // Helper to add flexible tag filter (slug or id)
-        $applyTag = function ($q) use ($tagParam) {
-            if ($tagParam === '') return;
-            $isId = ctype_digit($tagParam);
-            $q->whereHas('tags', function ($sub) use ($tagParam, $isId) {
-                $isId
-                    ? $sub->where('tags.id', (int) $tagParam)
-                    : $sub->where('tags.slug', $tagParam);
+        $applyTag = function($q) use ($tag) {
+            if ($tag === '') return;
+            $q->whereExists(function($sub) use ($tag) {
+                $sub->from('series_tag')
+                    ->join('tags','tags.id','=','series_tag.tag_id')
+                    ->whereColumn('series_tag.series_id','series.id')
+                    ->when(ctype_digit($tag),
+                        fn($qq)=>$qq->where('tags.id',(int)$tag),
+                        fn($qq)=>$qq->where('tags.slug',$tag)
+                    );
             });
         };
 
-        // Build the fully filtered query
         $filtered = (clone $base);
-        if ($typeParam !== '') {
-            $filtered->where('type', $typeParam);
-        }
+        if ($type !== '') $filtered->where('series.type',$type);
         $applyGenre($filtered);
         $applyTag($filtered);
 
-        // Try in order: full filters -> relax tag/genre -> relax type -> any approved
-        $explain = null;
+        $series = (clone $filtered)->inRandomOrder()->first()
+            ?? (clone $base)->when($type !== '', fn($q)=>$q->where('series.type',$type))->inRandomOrder()->first()
+            ?? (clone $base)->inRandomOrder()->first();
 
-        $series = (clone $filtered)->inRandomOrder()->first();
-        if (!$series) {
-            $explain = 'No match with current filters; relaxing genre/tag.';
-            $semi = (clone $base);
-            if ($typeParam !== '') {
-                $semi->where('type', $typeParam);
-            }
-            $series = $semi->inRandomOrder()->first();
-        }
-        if (!$series) {
-            $explain = 'No match for type either; showing any approved series.';
-            $series = (clone $base)->inRandomOrder()->first();
-        }
-
-        if ($series) {
-            $series->append('image_url');
-        }
-
-        // Provide options for nice selects on the front end
-        $types = [
-            'anime','donghua','aeni','manga','manhua','manhwa',
-            'kdrama','jdrama','cdrama','lightnovel','publishednovel','novel',
-        ];
-        $genreOptions = Genre::orderBy('name')->get(['id','name','slug']);
-        $tagOptions   = Tag::orderBy('name')->get(['id','name','slug']);
+        if ($series) $series->append('image_url');
 
         return Inertia::render('Series/Random', [
-            'series'  => $series, // may be null -> front-end shows friendly message
-            'filters' => [
-                'type'  => $typeParam,
-                'genre' => $genreParam,
-                'tag'   => $tagParam,
-            ],
-            'types'   => $types,
-            'genres'  => $genreOptions,
-            'tags'    => $tagOptions,
-            'debug'   => $explain,
+            'series'  => $series,
+            'filters' => ['type'=>$type,'genre'=>$genre,'tag'=>$tag],
+            'types'   => \App\Models\Series::TYPES,
+            'genres'  => Genre::orderBy('name')->get(['id','name','slug']),
+            'tags'    => Tag::orderBy('name')->get(['id','name','slug']),
         ]);
     }
 }

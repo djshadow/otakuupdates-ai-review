@@ -67,6 +67,7 @@ class Series extends Model
         'licensed'              => 'boolean',
         'completely_translated' => 'boolean',
         'year'                  => 'integer',
+        'approved'              => 'boolean',
     ];
 
     /**
@@ -89,6 +90,12 @@ class Series extends Model
      */
     protected static function booted()
     {
+        static::creating(function ($series) {
+            if ($series->approved === null) {
+                $series->approved = true; // default approve on create
+            }
+        });
+
         static::saving(function ($series) {
             // Generate slug from title if not set
             if (empty($series->slug) && !empty($series->title)) {
@@ -175,5 +182,25 @@ class Series extends Model
         $parts = preg_split('/[,\n;]+/u', $text) ?: [];
         $parts = array_filter(array_map('trim', $parts));
         return array_values(array_unique($parts));
+    }
+
+    public const TYPES = [
+        'anime','donghua','aeni','manga','manhua','manhwa',
+        'kdrama','jdrama','cdrama',
+        'novel','lightnovel','publishednovel',
+    ];
+
+    public static function normalizeType(?string $type): ?string
+    {
+        $t = strtolower(trim($type ?? ''));
+        if ($t === '' || $t === 'any' || $t === 'all') return null;
+        return in_array($t, self::TYPES, true) ? $t : null;
+    }
+
+    public function scopeFilterByType($q, ?string $type)
+    {
+        $t = self::normalizeType($type);
+        if ($t) $q->where('type', $t);
+        return $q;
     }
 }

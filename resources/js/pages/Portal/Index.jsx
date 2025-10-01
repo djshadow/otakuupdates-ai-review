@@ -161,8 +161,8 @@ export default function Index({ seriesList, groupList }) {
                       <option value="manhwa">Manhwa</option>
                       <option value="kdrama">K-Drama</option>
                       <option value="jdrama">J-Drama</option>
-                      <option value="drama">C-Drama</option>
-                      <option value="cdrama">Web Novel</option>
+                      <option value="cdrama">C-Drama</option>
+                      <option value="novel">Web Novel</option>
                       <option value="lightnovel">Light Novel</option>
                       <option value="publishednovel">Published Novel</option>
                     </select>

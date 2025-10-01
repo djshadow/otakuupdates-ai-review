@@ -1,67 +1,35 @@
 <?php
-
 namespace App\Http\Controllers;
 
 use App\Models\Series;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
-/**
- * Class RecommendationController
- *
- * Surfaces personalised and trending recommendations.  This page
- * displays series that are currently popular among readers by counting
- * how many users have added a series to their reading lists.  The list
- * can be filtered by medium.  Series are ordered by descending
- * `readers_count` and then by average rating.  If a series has no
- * readers yet it will not appear in this list.  The intention of
- * recommendations is to highlight what other readers are enjoying.
- */
 class RecommendationController extends Controller
 {
-    /**
-     * Display a list of recommended series.
-     */
     public function index(Request $request)
     {
-        $query = Series::query()->where('approved', true);
+        $q = Series::query()
+            ->where('approved', 1)
+            ->leftJoin('series_metrics as sm', 'sm.series_id', '=', 'series.id');
 
-        if ($type = $request->query('type')) {
-            $query->where('type', $type);
+        if ($type = trim((string)$request->query('type'))) {
+            $q->where('series.type', $type);
         }
 
-        // Only include series that have at least one reader
-        $query->whereHas('readers');
+        $q->where('sm.readers_count', '>', 0)
+          ->select(['series.id','series.title','series.slug','series.type','series.image','sm.readers_count','sm.reviews_avg_rating'])
+          ->orderByDesc('sm.readers_count')
+          ->orderByDesc('sm.reviews_avg_rating')
+          ->orderBy('series.title');
 
-        // Get the readers_count and average rating
-        $query->withCount('readers');
-        $query->withAvg('reviews', 'rating');
-
-        // Order by readers count desc, then rating desc, then title
-        $query->orderByDesc('readers_count');
-        $query->orderByDesc('reviews_avg_rating');
-        $query->orderBy('title');
-
-        $seriesList = $query
-            ->select('id', 'title', 'slug', 'type', 'image')
-            ->with(['genres:genres.id,name,slug', 'tags:tags.id,name,slug'])
-            ->paginate(30)
-            ->withQueryString();
-
-        // Append image_url so the front-end can display cover images
-        $seriesList->getCollection()->each(function ($series) {
-            $series->append('image_url');
-        });
-
-        $types = [
-            'anime', 'donghua', 'aeni', 'manga', 'manhua', 'manhwa',
-            'kdrama', 'jdrama', 'cdrama', 'lightnovel', 'publishednovel', 'novel',
-        ];
+        $seriesList = $q->paginate(30)->withQueryString();
+        $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
         return Inertia::render('Series/Recommendations', [
             'seriesList' => $seriesList,
             'filters'    => $request->only('type'),
-            'types'      => $types,
+            'types'      => \App\Models\Series::TYPES,
         ]);
     }
 }

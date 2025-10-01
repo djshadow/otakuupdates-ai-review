@@ -1,81 +1,79 @@
-import React, { useMemo } from 'react';
+// resources/js/Pages/Series/Random.jsx
+import React, { useMemo, useState } from 'react';
 import { Head, Link, router } from '@inertiajs/react';
 import Layout from '@/Layouts/Layout';
 
-function formatCount(n) {
-  if (typeof n !== 'number') return '0';
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M';
-  if (n >= 1_000) return (n / 1_000).toFixed(1).replace(/\.0$/, '') + 'k';
-  return String(n);
-}
+export default function Random({ series, filters = {}, types = [], genres = [], tags = [], debug = null }) {
+  // Local UI state mirrors current filters. These get pushed into the URL on submit/reroll.
+  const [form, setForm] = useState({
+    type:  filters?.type  ?? '',
+    genre: filters?.genre ?? '',
+    tag:   filters?.tag   ?? '',
+  });
 
-export default function Random({ series, filters, types = [], genres = [], tags = [], debug }) {
-  const currentType  = filters?.type ?? '';
-  const currentGenre = filters?.genre ?? '';
-  const currentTag   = filters?.tag ?? '';
+  // Helpers
+  const randomPath = '/random-series'; // keep it simple; if you have Ziggy route name, you can swap to route('random.series')
+  const go = (extra = {}) =>
+    router.get(randomPath, { ...form, ...extra }, { preserveScroll: true, preserveState: true, replace: true });
 
-  const genreOptions = Array.isArray(genres) ? genres : [];
-  const tagOptions   = Array.isArray(tags) ? tags : [];
-  const seriesGenres = useMemo(() => (series?.genres ?? []), [series]);
-  const seriesTags   = useMemo(() => (series?.tags ?? []), [series]);
+  const onSubmit = (e) => {
+    e.preventDefault();
+    go(); // fetch with current filters
+  };
 
-  const rating = typeof series?.reviews_avg_rating === 'number'
-    ? Number(series.reviews_avg_rating.toFixed(1))
-    : null;
+  const onReroll = () => {
+    go({ t: Date.now() }); // bust cache, get a new random record
+  };
 
-  const readers = typeof series?.readers_count === 'number'
-    ? series.readers_count
-    : 0;
+  const rating = useMemo(() => {
+    const v = series?.reviews_avg_rating;
+    if (v == null) return null;
+    const n = Number(v);
+    if (Number.isNaN(n)) return null;
+    return n.toFixed(1);
+  }, [series]);
 
-  function reroll(extra = {}) {
-    const data = {
-      type: currentType || undefined,
-      genre: currentGenre || undefined,
-      tag: currentTag || undefined,
-      t: Date.now(), // avoid caching
-      ...extra,
-    };
-    router.get(route('series.random'), data, {
-      preserveScroll: true,
-      preserveState: false,
-      replace: true,
-    });
-  }
+  const readers = series?.readers_count ?? 0;
 
   return (
     <Layout>
-      <Head title="Random Series" />
+      <Head title={`Random Series${series ? ` – ${series.title}` : ''}`} />
 
-      <div className="container py-4">
-        <div className="d-flex align-items-center mb-3">
-          <h1 className="mb-0">Random Series</h1>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm ms-3"
-            onClick={() => reroll()}
-            title="Roll another random series"
-          >
-            🎲 Roll Again
-          </button>
+      <div className="container my-4">
+
+        {/* Header + Actions */}
+        <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3 mb-3">
+          <div>
+            <h1 className="h3 mb-1">Random Series</h1>
+            <div className="text-muted small">
+              Discover something new at random. Use filters, then click <strong>Reroll</strong> to spin again.
+            </div>
+          </div>
+
+          <div className="d-flex gap-2">
+            <button type="button" className="btn btn-outline-secondary" onClick={() => {
+              setForm({ type: '', genre: '', tag: '' });
+              go({ type: '', genre: '', tag: '' });
+            }}>
+              Reset Filters
+            </button>
+            <button type="button" className="btn btn-primary" onClick={onReroll}>
+              <span className="me-2">🎲</span> Reroll
+            </button>
+          </div>
         </div>
 
-        {/* Filters */}
-        <div className="card mb-4">
+        {/* Filter Bar */}
+        <form className="card mb-4" onSubmit={onSubmit}>
           <div className="card-body">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const type  = form.type.value || undefined;
-                const genre = form.genre.value || undefined;
-                const tag   = form.tag.value || undefined;
-                reroll({ type, genre, tag });
-              }}
-              className="row g-3"
-            >
-              <div className="col-md-4">
+            <div className="row g-3">
+              <div className="col-12 col-md-4">
                 <label className="form-label">Type</label>
-                <select name="type" defaultValue={currentType} className="form-select">
+                <select
+                  className="form-select"
+                  value={form.type}
+                  onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}
+                >
                   <option value="">Any</option>
                   {types.map((t) => (
                     <option key={t} value={t}>{t}</option>
@@ -83,121 +81,119 @@ export default function Random({ series, filters, types = [], genres = [], tags 
                 </select>
               </div>
 
-              <div className="col-md-4">
+              <div className="col-12 col-md-4">
                 <label className="form-label">Genre</label>
-                <select name="genre" defaultValue={currentGenre} className="form-select">
+                <select
+                  className="form-select"
+                  value={form.genre}
+                  onChange={(e) => setForm((f) => ({ ...f, genre: e.target.value }))}
+                >
                   <option value="">Any</option>
-                  {genreOptions.map((g) => (
+                  {genres.map((g) => (
                     <option key={g.id} value={g.slug}>{g.name}</option>
                   ))}
                 </select>
               </div>
 
-              <div className="col-md-4">
+              <div className="col-12 col-md-4">
                 <label className="form-label">Tag</label>
-                <select name="tag" defaultValue={currentTag} className="form-select">
+                <select
+                  className="form-select"
+                  value={form.tag}
+                  onChange={(e) => setForm((f) => ({ ...f, tag: e.target.value }))}
+                >
                   <option value="">Any</option>
-                  {tagOptions.map((t) => (
+                  {tags.map((t) => (
                     <option key={t.id} value={t.slug}>{t.name}</option>
                   ))}
                 </select>
               </div>
+            </div>
 
-              <div className="col-12 d-flex gap-2">
-                <button type="submit" className="btn btn-outline-secondary">
-                  Apply Filters + Roll
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline-dark"
-                  onClick={() => reroll({ type: undefined, genre: undefined, tag: undefined })}
-                >
-                  Clear Filters + Roll
-                </button>
-              </div>
-            </form>
+            <div className="mt-3 d-flex gap-2">
+              <button type="submit" className="btn btn-success">Apply Filters</button>
+              <button type="button" className="btn btn-outline-primary" onClick={onReroll}>
+                <span className="me-2">🎲</span> Reroll with Filters
+              </button>
+            </div>
+
             {debug && (
-              <div className="text-muted small mt-2">
-                <em>{debug}</em>
+              <div className="form-text mt-2">
+                <span className="badge bg-warning text-dark me-2">Debug</span>{debug}
               </div>
             )}
           </div>
-        </div>
+        </form>
 
+        {/* Content */}
         {!series ? (
-          <div className="alert alert-warning">
-            No series found for the current filter(s). Try adjusting the filters and roll again.
+          <div className="alert alert-info">
+            No series matched your current filters. Try relaxing them or hit <strong>Reroll</strong>.
           </div>
         ) : (
           <div className="card shadow-sm">
             <div className="row g-0">
-              <div className="col-md-4">
-                <div className="ratio ratio-3x4 h-100">
-                  {series.image_url ? (
-                    <img
-                      src={series.image_url}
-                      alt={series.title}
-                      className="img-fluid rounded-start object-fit-cover"
-                    />
-                  ) : (
-                    <div className="d-flex align-items-center justify-content-center bg-light rounded-start">
-                      <span className="text-muted">No Cover</span>
-                    </div>
-                  )}
-                </div>
+
+              {/* Cover */}
+              <div className="col-12 col-md-4">
+                {series.image_url ? (
+                  <img
+                    src={series.image_url}
+                    alt={series.title}
+                    className="img-fluid rounded-start h-100 object-fit-cover"
+                    style={{ minHeight: 280 }}
+                  />
+                ) : (
+                  <div className="d-flex align-items-center justify-content-center bg-light rounded-start"
+                       style={{ minHeight: 280 }}>
+                    <div className="text-muted">No Cover</div>
+                  </div>
+                )}
               </div>
 
-              <div className="col-md-8">
+              {/* Details */}
+              <div className="col-12 col-md-8">
                 <div className="card-body">
-                  <div className="d-flex align-items-start justify-content-between">
-                    <div>
-                      <h2 className="card-title mb-1">{series.title}</h2>
-                      <div className="d-flex align-items-center gap-2 flex-wrap">
-                        {series.type && (
-                          <span className="badge bg-primary text-uppercase">{series.type}</span>
-                        )}
-                        {/* Pills */}
-                        {rating !== null && (
-                          <span className="badge bg-success">
-                            ★ {rating}
-                          </span>
-                        )}
-                        <span className="badge bg-secondary">
-                          👥 {formatCount(readers)}
-                        </span>
-                      </div>
-                    </div>
+                  <div className="d-flex align-items-start justify-content-between flex-wrap gap-2">
+                    <h2 className="h4 mb-0">{series.title}</h2>
 
-                    <div className="text-end">
-                      <Link href={route('series.show', series.slug)} className="btn btn-success btn-sm">
-                        View Series Page
-                      </Link>
+                    {/* Pills: rating + readers */}
+                    <div className="d-flex align-items-center gap-2">
+                      <span className="badge bg-primary-subtle text-primary border">
+                        ★ {rating ?? '—'}
+                      </span>
+                      <span className="badge bg-success-subtle text-success border">
+                        👥 {readers}
+                      </span>
                     </div>
                   </div>
 
+                  {/* Type */}
+                  {series.type && (
+                    <div className="mt-2">
+                      <span className="badge bg-secondary">{series.type}</span>
+                    </div>
+                  )}
+
                   {/* Genres */}
-                  {seriesGenres.length > 0 && (
+                  {Array.isArray(series.genres) && series.genres.length > 0 && (
                     <div className="mt-3">
-                      <div className="fw-semibold mb-1">Genres</div>
+                      <div className="fw-semibold small text-uppercase text-muted mb-1">Genres</div>
                       <div className="d-flex flex-wrap gap-2">
-                        {seriesGenres.map((g) => (
-                          <span key={g.id} className="badge bg-secondary">
-                            {g.name}
-                          </span>
+                        {series.genres.map((g) => (
+                          <span key={g.slug} className="badge bg-light text-dark border">{g.name}</span>
                         ))}
                       </div>
                     </div>
                   )}
 
                   {/* Tags */}
-                  {seriesTags.length > 0 && (
+                  {Array.isArray(series.tags) && series.tags.length > 0 && (
                     <div className="mt-3">
-                      <div className="fw-semibold mb-1">Tags</div>
+                      <div className="fw-semibold small text-uppercase text-muted mb-1">Tags</div>
                       <div className="d-flex flex-wrap gap-2">
-                        {seriesTags.map((t) => (
-                          <span key={t.id} className="badge bg-light text-dark border">
-                            {t.name}
-                          </span>
+                        {series.tags.map((t) => (
+                          <span key={t.slug} className="badge bg-light text-dark border">{t.name}</span>
                         ))}
                       </div>
                     </div>
@@ -206,25 +202,33 @@ export default function Random({ series, filters, types = [], genres = [], tags 
                   {/* Description */}
                   {series.description && (
                     <div className="mt-3">
-                      <div className="fw-semibold mb-1">Description</div>
-                      <p className="mb-0 text-muted" style={{ whiteSpace: 'pre-line' }}>
-                        {series.description.length > 600
-                          ? series.description.slice(0, 600) + '…'
+                      <p className="mb-0" style={{ whiteSpace: 'pre-line' }}>
+                        {series.description.length > 560
+                          ? `${series.description.slice(0, 560)}…`
                           : series.description}
                       </p>
                     </div>
                   )}
 
-                  <div className="mt-4 d-flex gap-2">
-                    <button type="button" className="btn btn-primary" onClick={() => reroll()}>
-                      🎲 Roll Again
-                    </button>
-                    <Link href={route('series.show', series.slug)} className="btn btn-outline-secondary">
-                      Go to Series Page
+                  {/* Actions */}
+                  <div className="mt-4 d-flex flex-wrap gap-2">
+                    <Link
+                      href={`/series/${series.slug}`}
+                      className="btn btn-primary"
+                    >
+                      View Full Series
                     </Link>
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      onClick={onReroll}
+                    >
+                      <span className="me-2">🎲</span> Reroll
+                    </button>
                   </div>
                 </div>
               </div>
+
             </div>
           </div>
         )}

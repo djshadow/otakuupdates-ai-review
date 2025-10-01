@@ -16,6 +16,10 @@ use Laravel\Nova\Fields\Textarea;
 use Laravel\Nova\Fields\BelongsTo;
 use Laravel\Nova\Fields\BelongsToMany;
 use Laravel\Nova\Http\Requests\NovaRequest;
+use App\Nova\Actions\ApproveSeries;
+use App\Nova\Actions\UnapproveSeries;
+use App\Nova\Actions\SetSeriesType;
+use App\Nova\Actions\FindReplaceTitle;
 
 class Series extends Resource
 {
@@ -147,6 +151,32 @@ class Series extends Resource
             BelongsToMany::make('Tags'),
             HasMany::make('Chapters'),
             HasMany::make('Reviews'),
+
+            Boolean::make('Approved')
+            ->trueValue(1)
+            ->falseValue(0)
+            ->sortable()
+            ->filterable()
+            ->fillUsing(function ($request, $model, $attribute, $requestAttribute) {
+                // When creating and the checkbox is omitted, default it to true.
+                if ($request->isMethod('post') && ! $request->exists($attribute)) {
+                    $model->$attribute = 1;
+                    return;
+                }
+
+                // Otherwise, let Nova handle it normally.
+                $model->$attribute = $request->boolean($requestAttribute);
+            }),
+        ];
+    }
+
+    public function actions(\Illuminate\Http\Request $request)
+    {
+        return [
+            new ApproveSeries,
+            new UnapproveSeries,
+            new SetSeriesType,
+            new FindReplaceTitle,
         ];
     }
 }
