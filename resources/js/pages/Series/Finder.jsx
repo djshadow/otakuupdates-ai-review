@@ -34,10 +34,13 @@ export default function Finder({ seriesList, filters, genres, tags, types, langu
   const [freqMax, setFreqMax]             = useState(filters?.release_freq_max || '');
   const [firstMin, setFirstMin]           = useState(filters?.first_release_min || '');
   const [lastMin, setLastMin]             = useState(filters?.last_release_min || '');
-  const [sortBy, setSortBy]               = useState(filters?.sort_by || 'last_updated');
-  const [sortDir, setSortDir]             = useState(filters?.sort_dir || 'desc');
+  const [sortBy,  setSortBy]              = useState(filters?.sort_by || (() => {
+  const m = { sdate:'last_updated', title:'title', rate:'rating', ch:'chapters', readers:'readers', reviews:'reviews', cdate:'created' };
+  return m[filters?.sort] || 'last_updated';
+})());
+  const [sortDir, setSortDir]              = useState(filters?.sort_dir || filters?.order || 'desc');
 
-  const letterHelp = 'For publishers, groups, languages, tags/genres: enter comma-separated values.';
+  const letterHelp                         = 'For publishers, groups, languages, tags/genres: enter comma-separated values.';
 
   // convenience lists
   const genreSlugs = useMemo(() => (genres ?? []).map(g => g.slug).join(', '), [genres]);
@@ -45,32 +48,52 @@ export default function Finder({ seriesList, filters, genres, tags, types, langu
 
   const submit = (e) => {
     e?.preventDefault?.();
-    router.get(route('series.finder'), {
-      title, type,
-      languages: languageCsv,
-      groups_include: groupsInc,
-      groups_exclude: groupsExc,
-      publisher_original_include: pubOInc,
-      publisher_original_exclude: pubOExc,
-      publisher_english_include: pubEInc,
-      publisher_english_exclude: pubEExc,
-      genres_include: genresInc,
-      genres_exclude: genresExc,
-      genre_mode: genreMode,
-      tags_include: tagsInc,
-      tags_exclude: tagsExc,
-      tag_mode: tagMode,
-      chapters_min: chaptersMin,
-      reviews_min: reviewsMin,
-      ratings_min: ratingsMin,
-      readers_min: readersMin,
-      rating_min: ratingMin,
-      release_freq_max: freqMax,
-      first_release_min: firstMin,
-      last_release_min: lastMin,
-      sort_by: sortBy,
-      sort_dir: sortDir,
-    }, { preserveScroll: true });
+
+    // Always include these:
+    const params = {
+      sf: 1,
+    };
+
+    // Map internal sort -> NU-like short keys
+    const sortMap = {
+      last_updated: 'sdate',
+      title:        'title',
+      rating:       'rate',
+      chapters:     'ch',
+      readers:      'readers',
+      reviews:      'reviews',
+      created:      'cdate',
+    };
+    const nuSort = sortMap[sortBy] || 'sdate';
+    params.sort  = nuSort;              // ALWAYS include
+    params.order = (sortDir || 'desc'); // ALWAYS include
+
+    // Only include non-empty filters below
+    if (title)              params.contains = title;
+    if (type)               params.st = type; // series type = st
+    if (languageCsv)        params.languages = languageCsv;
+    if (groupsInc)          params.groups_include = groupsInc;
+    if (groupsExc)          params.groups_exclude = groupsExc;
+    if (pubOInc)            params.publisher_original_include = pubOInc;
+    if (pubOExc)            params.publisher_original_exclude = pubOExc;
+    if (pubEInc)            params.publisher_english_include = pubEInc;
+    if (pubEExc)            params.publisher_english_exclude = pubEExc;
+    if (genresInc)          params.genres_include = genresInc;
+    if (genresExc)          params.genres_exclude = genresExc;
+    if (genreMode !== 'and') params.genre_mode = genreMode;
+    if (tagsInc)            params.tags_include = tagsInc;
+    if (tagsExc)            params.tags_exclude = tagsExc;
+    if (tagMode !== 'or')   params.tag_mode = tagMode;
+    if (chaptersMin)        params.chapters_min = chaptersMin;
+    if (reviewsMin)         params.reviews_min  = reviewsMin;
+    if (ratingsMin)         params.ratings_min  = ratingsMin;
+    if (readersMin)         params.readers_min  = readersMin;
+    if (ratingMin)          params.rating_min   = ratingMin;
+    if (freqMax)            params.release_freq_max = freqMax;
+    if (firstMin)           params.first_release_min = firstMin;
+    if (lastMin)            params.last_release_min  = lastMin;
+
+    router.get(route('series.finder'), params, { preserveScroll: true });
   };
 
   const clearAll = () => {

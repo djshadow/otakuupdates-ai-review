@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Storage;
+use Laravel\Scout\Searchable;
 
 /**
  * The Series model represents any serialized work on the platform (e.g. novels,
@@ -22,7 +23,7 @@ use Illuminate\Support\Facades\Storage;
  */
 class Series extends Model
 {
-    use HasFactory;
+    use HasFactory, Searchable;
 
     /**
      * The attributes that are mass assignable.
@@ -187,7 +188,7 @@ class Series extends Model
     public const TYPES = [
         'anime','donghua','aeni','manga','manhua','manhwa',
         'kdrama','jdrama','cdrama',
-        'novel','lightnovel','publishednovel',
+        'webnovel','lightnovel','publishednovel',
     ];
 
     public static function normalizeType(?string $type): ?string
@@ -202,5 +203,32 @@ class Series extends Model
         $t = self::normalizeType($type);
         if ($t) $q->where('type', $t);
         return $q;
+    }
+
+    public function metrics() { return $this->hasOne(\App\Models\SeriesMetric::class, 'series_id'); }
+
+    public function toSearchableArray(): array
+    {
+        $metrics = $this->relationLoaded('metrics') ? $this->metrics : $this->metrics()->first();
+        return [
+            'id'    => $this->id,
+            'title' => $this->title,
+            'alt'   => $this->associated_names,
+            'desc'  => $this->description,
+            'type'  => $this->type,
+            'language' => $this->language,
+            'genres' => $this->genres()->pluck('slug')->all(),
+            'tags'   => $this->tags()->pluck('slug')->all(),
+            'original_publisher' => $this->original_publisher,
+            'english_publisher'  => $this->english_publisher,
+            // metrics for facets/sort
+            'readers_count' => (int) optional($metrics)->readers_count,
+            'reviews_avg'   => (float) optional($metrics)->reviews_avg,
+            'chapters_count'=> (int) optional($metrics)->chapters_count,
+            'first_chapter_at' => optional($metrics)->first_chapter_at?->toAtomString(),
+            'last_chapter_at'  => optional($metrics)->last_chapter_at?->toAtomString(),
+            'release_frequency'=> optional($metrics)->release_frequency !== null ? (float)$metrics->release_frequency : null,
+            'approved' => (bool)$this->approved,
+        ];
     }
 }

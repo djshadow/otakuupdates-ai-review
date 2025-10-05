@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Series;
+use App\Models\Genre;
+use App\Models\Tag;
 use App\Models\Review;
 use App\Models\ReviewLike;
 use Illuminate\Http\Request;
@@ -24,36 +26,103 @@ class SeriesController extends Controller
 {
     public function index(Request $request)
     {
-        $query = Series::query();
+        $q = Series::query()
+            ->where('approved', true)
+            ->select([
+                'id','title','slug','type','image','description',
+                'language','original_publisher','english_publisher',
+            ])
+            ->with(['genres:id,name,slug', 'tags:id,name,slug'])
+            ->withAvg('reviews', 'rating')
+            ->withCount(['chapters','readers','reviews']);
 
-        // Public listing: only approved
-        $query->where('approved', true);
-
-        // Search
-        if ($search = $request->input('search')) {
-            $query->where('title', 'like', "%{$search}%");
+        // --- basic filters you already had ---
+        if ($title = trim((string) $request->query('title'))) {
+            $q->where('title', 'like', "%{$title}%");
+        }
+        if ($type = \App\Models\Series::normalizeType($request->query('type'))) {
+            $q->where('type', $type);
         }
 
-        // Type filter
-        if ($type = $request->input('type')) {
-            $query->where('type', $type);
+        // ---------------------------------------------------------------------
+        // Genres include / exclude with AND / OR logic
+        // ---------------------------------------------------------------------
+        $genresLogic = strtolower((string) $request->query('genres_logic', 'and'));
+        $genresInc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('genres_inc', '')))));
+        $genresExc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('genres_exc', '')))));
+
+        if ($genresInc) {
+            if ($genresLogic === 'and') {
+                // chain a whereHas for each slug (simple & performs well with indexes)
+                foreach ($genresInc as $slug) {
+                    $q->whereHas('genres', fn($sub) => $sub->where('genres.slug', $slug));
+                }
+            } else {
+                // OR
+                $q->whereHas('genres', fn($sub) => $sub->whereIn('genres.slug', $genresInc));
+            }
+        }
+        if ($genresExc) {
+            $q->whereDoesntHave('genres', fn($sub) => $sub->whereIn('genres.slug', $genresExc));
         }
 
-        // Sort: popular (readers_count)
-        if ($request->input('sort') === 'popular') {
-            $query->withCount('readers')->orderBy('readers_count', 'desc');
+        // ---------------------------------------------------------------------
+        // Tags include / exclude with AND / OR logic
+        // ---------------------------------------------------------------------
+        $tagsLogic = strtolower((string) $request->query('tags_logic', 'or'));
+        $tagsInc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('tags_inc', '')))));
+        $tagsExc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('tags_exc', '')))));
+
+        if ($tagsInc) {
+            if ($tagsLogic === 'and') {
+                foreach ($tagsInc as $slug) {
+                    $q->whereHas('tags', fn($sub) => $sub->where('tags.slug', $slug));
+                }
+            } else {
+                $q->whereHas('tags', fn($sub) => $sub->whereIn('tags.slug', $tagsInc));
+            }
+        }
+        if ($tagsExc) {
+            $q->whereDoesntHave('tags', fn($sub) => $sub->whereIn('tags.slug', $tagsExc));
         }
 
-        // Sort: rating (avg review rating)
-        if ($request->input('sort') === 'rating') {
-            $query->withAvg('reviews', 'rating')->orderBy('reviews_avg_rating', 'desc');
+        // --- sorting similar to your earlier version (feel free to extend) ---
+        $sort = (string) $request->query('sort', 'updated'); // updated|title|rating|readers
+        $dir  = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+
+        switch ($sort) {
+            case 'title':
+                $q->orderBy('title', $dir);
+                break;
+            case 'rating':
+                $q->orderBy('reviews_avg_rating', $dir)->orderBy('title');
+                break;
+            case 'readers':
+                $q->orderBy('readers_count', $dir)->orderBy('title');
+                break;
+            case 'updated':
+            default:
+                $q->orderByDesc('updated_at')->orderBy('title');
+                break;
         }
 
-        $series = $query->paginate(20);
+        $seriesList = $q->paginate(30)->withQueryString();
+        $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
-        return Inertia::render('Series/Index', [
-            'seriesList' => $series,
-            'filters'    => $request->only('search', 'type', 'sort'),
+        // send full lists so the UI can render searchable dropdowns / grids
+        $genreOptions = Genre::orderBy('name')->get(['id','name','slug']);
+        $tagOptions   = Tag::orderBy('name')->get(['id','name','slug']);
+
+        return Inertia::render('Series/Finder', [
+            'seriesList' => $seriesList,
+            'filters'    => $request->only([
+                'title','type',
+                'genres_logic','genres_inc','genres_exc',
+                'tags_logic','tags_inc','tags_exc',
+                'sort','dir'
+            ]),
+            'genres'     => $genreOptions,
+            'tags'       => $tagOptions,
         ]);
     }
 

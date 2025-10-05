@@ -5,33 +5,22 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration {
-    public function up(): void
-    {
-        // Only create the metrics table. Do NOT add indexes to other tables here.
-        if (!Schema::hasTable('series_metrics')) {
-            Schema::create('series_metrics', function (Blueprint $t) {
-                $t->unsignedBigInteger('series_id')->primary();
+    public function up(): void {
+        Schema::create('series_metrics', function (Blueprint $table) {
+            $table->unsignedBigInteger('series_id')->primary();
+            $table->unsignedInteger('readers_count')->default(0);
+            $table->unsignedInteger('reviews_count')->default(0);
+            $table->decimal('reviews_avg', 3, 2)->nullable();
+            $table->unsignedInteger('chapters_count')->default(0);
+            $table->timestamp('first_chapter_at')->nullable();
+            $table->timestamp('last_chapter_at')->nullable();
+            $table->decimal('release_frequency', 8, 3)->nullable(); // days per release
+            $table->timestamps();
 
-                $t->unsignedInteger('chapters_count')->default(0);
-                $t->unsignedInteger('readers_count')->default(0);
-                $t->unsignedInteger('reviews_count')->default(0);
-
-                $t->decimal('reviews_avg_rating', 3, 2)->nullable();
-                $t->timestamp('first_chapter_at')->nullable();
-                $t->timestamp('last_chapter_at')->nullable();
-                $t->decimal('release_frequency', 8, 3)->nullable(); // avg days between releases
-
-                $t->timestamps();
-
-                $t->foreign('series_id')
-                    ->references('id')->on('series')
-                    ->onDelete('cascade');
-            });
-        }
+            $table->foreign('series_id')->references('id')->on('series')->onDelete('cascade');
+        });
     }
-
-    public function down(): void
-    {
+    public function down(): void {
         Schema::dropIfExists('series_metrics');
     }
 };

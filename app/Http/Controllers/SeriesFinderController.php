@@ -1,7 +1,10 @@
 <?php
+
 namespace App\Http\Controllers;
 
 use App\Models\Series;
+use App\Models\Genre;
+use App\Models\Tag;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -10,95 +13,292 @@ class SeriesFinderController extends Controller
 {
     public function index(Request $request)
     {
+        // ---------- read & normalize inputs ----------
+        // ---------- accept NU-style short params ----------
+        $sf = $request->query('sf'); // not used, just carried through
+
+        // Short key for series type = 'st' (primary). Also accept 'type' and legacy 'nt' for compatibility.
+        $rawType = $request->query('st', $request->query('type', $request->query('nt', '')));
+
+        // NU-like sort keys
+        $nuSort  = strtolower((string) $request->query('sort', ''));   // sdate|title|rate|ch|readers|reviews|cdate
+        $nuOrder = strtolower((string) $request->query('order', ''));  // asc|desc
+
+        $sortMap = [
+            'sdate'   => 'last_updated',
+            'title'   => 'title',
+            'rate'    => 'rating',
+            'ch'      => 'chapters',
+            'readers' => 'readers',
+            'reviews' => 'reviews',
+            'cdate'   => 'created',
+        ];
+
+        $sortBy  = $sortMap[$nuSort] ?? (string) $request->query('sort_by', 'last_updated');
+        $sortDir = in_array($nuOrder, ['asc','desc'], true)
+            ? $nuOrder
+            : (strtolower((string) $request->query('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc');
+
+        // ---------- read & normalize the rest (long keys still supported) ----------
+        $title        = trim((string) ($request->query('title') ?? $request->query('contains') ?? ''));
+        $type         = (string) $rawType; // we keep your normalizeType() in the model via scopeFilterByType()
+        $languages    = $this->csvToArray($request->query('languages', ''));
+        $groupsInc    = $this->csvToArray($request->query('groups_include', ''));
+        $groupsExc    = $this->csvToArray($request->query('groups_exclude', ''));
+        $pubOrigInc   = $this->csvToArray($request->query('publisher_original_include', ''));
+        $pubOrigExc   = $this->csvToArray($request->query('publisher_original_exclude', ''));
+        $pubEngInc    = $this->csvToArray($request->query('publisher_english_include', ''));
+        $pubEngExc    = $this->csvToArray($request->query('publisher_english_exclude', ''));
+        $genresInc    = $this->csvToArray($request->query('genres_include', ''));
+        $genresExc    = $this->csvToArray($request->query('genres_exclude', ''));
+        $genreMode    = strtolower((string) $request->query('genre_mode', 'and')) === 'or' ? 'or' : 'and';
+        $tagsInc      = $this->csvToArray($request->query('tags_include', ''));
+        $tagsExc      = $this->csvToArray($request->query('tags_exclude', ''));
+        $tagMode      = strtolower((string) $request->query('tag_mode', 'or')) === 'and' ? 'and' : 'or';
+
+        $chaptersMin  = $this->toIntOrNull($request->query('chapters_min'));
+        $reviewsMin   = $this->toIntOrNull($request->query('reviews_min'));
+        $ratingsMin   = $this->toIntOrNull($request->query('ratings_min'));
+        $readersMin   = $this->toIntOrNull($request->query('readers_min'));
+        $ratingMin    = $this->toFloatOrNull($request->query('rating_min'));
+        $freqMax      = $this->toFloatOrNull($request->query('release_freq_max'));
+        $firstDateMin = $this->toDateOrNull($request->query('first_release_min'));
+        $lastDateMin  = $this->toDateOrNull($request->query('last_release_min'));
+        // ---------- end normalize inputs ----------
+
+        // ---------- base query ----------
         $q = Series::query()
-            ->where('approved', 1)
-            ->leftJoin('series_metrics as sm', 'sm.series_id', '=', 'series.id');
+            ->where('approved', true)
+            ->filterByType($type)
+            ->select('id','title','slug','type','image','description','language','original_publisher','english_publisher')
+            ->with(['genres:genres.id,name,slug','tags:tags.id,name,slug'])
+            ->withCount(['chapters','readers','reviews'])
+            ->withAvg('reviews','rating')
+            ->withMin('chapters','created_at') // chapters_min_created_at
+            ->withMax('chapters','created_at'); // chapters_max_created_at
 
-        // Basic filters
-        if ($title = trim((string)$request->query('title'))) {
-            $q->where('series.title', 'like', "%{$title}%");
-        }
-        if ($type = trim((string)$request->query('type'))) {
-            $q->where('series.type', $type);
+        // ---------- calculated fields (release frequency) ----------
+        // avg days between releases ~ DATEDIFF(max,min)/(count-1)
+        $releaseRaw = <<<SQL
+        CASE
+            WHEN (
+                SELECT COUNT(*)
+                FROM chapters
+                WHERE series.id = chapters.series_id
+            ) <= 1 THEN NULL
+            ELSE
+                DATEDIFF(
+                (SELECT MAX(c.created_at) FROM chapters c WHERE c.series_id = series.id),
+                (SELECT MIN(c2.created_at) FROM chapters c2 WHERE c2.series_id = series.id)
+                ) / NULLIF(
+                (SELECT COUNT(*) FROM chapters c3 WHERE c3.series_id = series.id) - 1, 0
+                )
+        END
+        SQL;
+
+        $q->selectRaw("$releaseRaw AS release_frequency");
+
+        // ---------- simple text / contains ----------
+        if ($title !== '') {
+            $q->where('title', 'like', "%{$title}%");
         }
 
-        // Genres (comma-separated slugs)
-        if ($genres = trim((string)$request->query('genres'))) {
-            $slugs = array_filter(array_map('trim', explode(',', $genres)));
-            if ($slugs) {
-                $q->whereExists(function ($sub) use ($slugs) {
-                    $sub->from('genre_series')
-                        ->join('genres', 'genres.id', '=', 'genre_series.genre_id')
-                        ->whereColumn('genre_series.series_id', 'series.id')
-                        ->whereIn('genres.slug', $slugs);
+        // ---------- language contains (ANY match) ----------
+        if ($languages) {
+            $q->where(function ($sub) use ($languages) {
+                foreach ($languages as $lang) {
+                    $sub->orWhere('language', 'like', "%{$lang}%");
+                }
+            });
+        }
+
+        // ---------- publishers ----------
+        if ($pubOrigInc) {
+            $q->where(function ($w) use ($pubOrigInc) {
+                foreach ($pubOrigInc as $v) $w->orWhere('original_publisher', 'like', "%{$v}%");
+            });
+        }
+        if ($pubOrigExc) {
+            $q->where(function ($w) use ($pubOrigExc) {
+                foreach ($pubOrigExc as $v) $w->where('original_publisher', 'not like', "%{$v}%");
+            });
+        }
+        if ($pubEngInc) {
+            $q->where(function ($w) use ($pubEngInc) {
+                foreach ($pubEngInc as $v) $w->orWhere('english_publisher', 'like', "%{$v}%");
+            });
+        }
+        if ($pubEngExc) {
+            $q->where(function ($w) use ($pubEngExc) {
+                foreach ($pubEngExc as $v) $w->where('english_publisher', 'not like', "%{$v}%");
+            });
+        }
+
+        // ---------- groups (scanlator/producer) ----------
+        if ($groupsInc) {
+            $q->whereHas('groups', function ($w) use ($groupsInc) {
+                $w->where(function ($x) use ($groupsInc) {
+                    foreach ($groupsInc as $g) {
+                        $x->orWhere('groups.slug', $g)->orWhere('groups.name', 'like', "%{$g}%");
+                    }
                 });
+            });
+        }
+        if ($groupsExc) {
+            $q->whereDoesntHave('groups', function ($w) use ($groupsExc) {
+                $w->where(function ($x) use ($groupsExc) {
+                    foreach ($groupsExc as $g) {
+                        $x->orWhere('groups.slug', $g)->orWhere('groups.name', 'like', "%{$g}%");
+                    }
+                });
+            });
+        }
+
+        // ---------- genres include/exclude with AND/OR ----------
+        if ($genresInc) {
+            if ($genreMode === 'and') {
+                foreach ($genresInc as $slug) {
+                    $q->whereHas('genres', fn($g) => $g->where('genres.slug', $slug));
+                }
+            } else {
+                $q->whereHas('genres', fn($g) => $g->whereIn('genres.slug', $genresInc));
             }
         }
+        if ($genresExc) {
+            $q->whereDoesntHave('genres', fn($g) => $g->whereIn('genres.slug', $genresExc));
+        }
 
-        // Tags (comma-separated slugs)
-        if ($tags = trim((string)$request->query('tags'))) {
-            $slugs = array_filter(array_map('trim', explode(',', $tags)));
-            if ($slugs) {
-                $q->whereExists(function ($sub) use ($slugs) {
-                    $sub->from('series_tag')
-                        ->join('tags', 'tags.id', '=', 'series_tag.tag_id')
-                        ->whereColumn('series_tag.series_id', 'series.id')
-                        ->whereIn('tags.slug', $slugs);
-                });
+        // ---------- tags include/exclude with AND/OR ----------
+        if ($tagsInc) {
+            if ($tagMode === 'and') {
+                foreach ($tagsInc as $slug) {
+                    $q->whereHas('tags', fn($t) => $t->where('tags.slug', $slug));
+                }
+            } else {
+                $q->whereHas('tags', fn($t) => $t->whereIn('tags.slug', $tagsInc));
             }
         }
-
-        // Min rating (use sm.reviews_avg_rating)
-        if (($min = $request->query('min_rating')) !== null && $min !== '') {
-            $q->where('sm.reviews_avg_rating', '>=', (float)$min);
+        if ($tagsExc) {
+            $q->whereDoesntHave('tags', fn($t) => $t->whereIn('tags.slug', $tagsExc));
         }
 
-        // Sorting — support several keys
-        $sort = $request->query('sort', 'relevance');
-        $dir  = strtolower($request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        // ---------- numeric / date thresholds (HAVING on aggregates) ----------
+        if ($chaptersMin !== null) {
+            $q->having('chapters_count', '>=', $chaptersMin);
+        }
+        if ($reviewsMin !== null) {
+            $q->having('reviews_count', '>=', $reviewsMin);
+        }
+        if ($ratingsMin !== null) {
+            // number of ratings = reviews with rating not null
+            $q->withCount(['reviews as ratings_count' => fn($r) => $r->whereNotNull('rating')]);
+            $q->having('ratings_count', '>=', $ratingsMin);
+        }
+        if ($readersMin !== null) {
+            $q->having('readers_count', '>=', $readersMin);
+        }
+        if ($ratingMin !== null) {
+            $q->having('reviews_avg_rating', '>=', $ratingMin);
+        }
+        if ($freqMax !== null) {
+            $q->havingRaw('release_frequency <= ?', [$freqMax]);
+        }
+        if ($firstDateMin !== null) {
+            $q->having('chapters_min_created_at', '>=', $firstDateMin);
+        }
+        if ($lastDateMin !== null) {
+            $q->having('chapters_max_created_at', '>=', $lastDateMin);
+        }
 
-        switch ($sort) {
-            case 'title':
-                $q->orderBy('series.title', $dir);
+        // ---------- sorting ----------
+        switch ($sortBy) {
+            case 'readers':
+                $q->orderBy('readers_count', $sortDir)->orderBy('title');
+                break;
+            case 'reviews':
+                $q->orderBy('reviews_count', $sortDir)->orderBy('title');
                 break;
             case 'rating':
-                $q->orderBy('sm.reviews_avg_rating', $dir)->orderBy('series.title');
+                $q->orderBy('reviews_avg_rating', $sortDir)->orderBy('title');
                 break;
-            case 'readers':
-                $q->orderBy('sm.readers_count', $dir)->orderBy('series.title');
+            case 'chapters':
+                $q->orderBy('chapters_count', $sortDir)->orderBy('title');
+                break;
+            case 'created':
+                $q->orderBy('created_at', $sortDir);
+                break;
+            case 'title':
+                $q->orderBy('title', $sortDir);
                 break;
             case 'last_updated':
-                $q->orderBy('sm.last_chapter_at', $dir)->orderBy('series.title');
-                break;
-            default: // relevance (title as a safe default)
-                $q->orderBy('series.title');
+            default:
+                $q->orderBy('chapters_max_created_at', $sortDir)->orderBy('title');
                 break;
         }
-
-        $q->select([
-            'series.id','series.title','series.slug','series.type','series.image',
-            'series.description','series.language','series.original_publisher','series.english_publisher',
-            DB::raw('COALESCE(sm.chapters_count,0) as chapters_count'),
-            DB::raw('COALESCE(sm.readers_count,0)  as readers_count'),
-            DB::raw('COALESCE(sm.reviews_count,0)  as reviews_count'),
-            DB::raw('sm.reviews_avg_rating'),
-            DB::raw('sm.first_chapter_at'),
-            DB::raw('sm.last_chapter_at'),
-            DB::raw('sm.release_frequency'),
-        ]);
 
         $seriesList = $q->paginate(30)->withQueryString();
         $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
-        // You probably already load $genres/$tags elsewhere; if not, add here.
-        $genresAll = \App\Models\Genre::orderBy('name')->get(['id','name','slug']);
-        $tagsAll   = \App\Models\Tag::orderBy('name')->get(['id','name','slug']);
+        // static language options (matches your screenshots)
+        $languageOptions = ['Chinese','Japanese','Korean','Indonesian','Filipino','Khmer','Thai','Vietnamese','Malaysian'];
 
         return Inertia::render('Series/Finder', [
             'seriesList' => $seriesList,
-            'filters'    => $request->only(['title','type','genres','tags','min_rating','sort','dir']),
-            'genres'     => $genresAll,
-            'tags'       => $tagsAll,
+            'filters' => $request->only([
+                // short keys to persist in pagination
+                'sf','st','sort','order',
+                // long keys still supported
+                'title','contains','type','languages','groups_include','groups_exclude',
+                'publisher_original_include','publisher_original_exclude',
+                'publisher_english_include','publisher_english_exclude',
+                'genres_include','genres_exclude','genre_mode',
+                'tags_include','tags_exclude','tag_mode',
+                'chapters_min','reviews_min','ratings_min','readers_min','rating_min',
+                'release_freq_max','first_release_min','last_release_min',
+                'sort_by','sort_dir',
+            ]),
+            'types'      => \App\Models\Series::TYPES,
+            'genres'     => Genre::orderBy('name')->get(['id','name','slug']),
+            'tags'       => Tag::orderBy('name')->get(['id','name','slug']),
+            'languages'  => $languageOptions,
+            'sortables'  => [
+                ['value'=>'last_updated','label'=>'Last Updated'],
+                ['value'=>'readers','label'=>'Readers'],
+                ['value'=>'reviews','label'=>'Reviews'],
+                ['value'=>'rating','label'=>'Rating'],
+                ['value'=>'chapters','label'=>'Chapters'],
+                ['value'=>'title','label'=>'Title'],
+                ['value'=>'created','label'=>'Created'],
+            ],
         ]);
+    }
+
+    // ---------- helpers ----------
+    private function csvToArray(?string $v): array
+    {
+        $v = trim((string) $v);
+        if ($v === '') return [];
+        $parts = preg_split('/[,\|]+/u', $v) ?: [];
+        $parts = array_map(fn($x) => trim($x), $parts);
+        $parts = array_values(array_filter(array_unique($parts)));
+        return $parts;
+    }
+
+    private function toIntOrNull($v): ?int
+    {
+        if ($v === null || $v === '') return null;
+        return (int) $v;
+    }
+
+    private function toFloatOrNull($v): ?float
+    {
+        if ($v === null || $v === '') return null;
+        return (float) $v;
+    }
+
+    private function toDateOrNull($v): ?string
+    {
+        if ($v === null || trim($v) === '') return null;
+        return date('Y-m-d', strtotime($v));
     }
 }

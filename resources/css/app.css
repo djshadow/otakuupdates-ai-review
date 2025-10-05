@@ -2018,3 +2018,23 @@ div.search_result ul a li {
   .ok-spoiler[open] .ok-spoiler-body { padding: .55rem .65rem; font-size: .92rem; }
   .ok-collapse { padding: .3rem .65rem .55rem; }
 }
+
+/* Thumb sizes used in list rows */
+.series-thumb {
+  width: 56px;
+  height: 80px;
+  object-fit: cover;
+}
+
+/* Grid card cover */
+.series-card-img {
+  width: 100%;
+  height: 240px;
+  object-fit: cover;
+}
+
+/* A–Z letter bar tweaks */
+.letter-bar .pagination .page-item.active .page-link {
+  z-index: 1;
+  font-weight: 600;
+}

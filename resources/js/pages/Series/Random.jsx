@@ -1,237 +1,197 @@
-// resources/js/Pages/Series/Random.jsx
 import React, { useMemo, useState } from 'react';
 import { Head, Link, router } from '@inertiajs/react';
 import Layout from '@/Layouts/Layout';
 
-export default function Random({ series, filters = {}, types = [], genres = [], tags = [], debug = null }) {
-  // Local UI state mirrors current filters. These get pushed into the URL on submit/reroll.
-  const [form, setForm] = useState({
-    type:  filters?.type  ?? '',
-    genre: filters?.genre ?? '',
-    tag:   filters?.tag   ?? '',
-  });
+const Badge = ({ children, className = 'bg-secondary' }) => (
+  <span className={`badge ${className} me-1 mb-1`}>{children}</span>
+);
 
-  // Helpers
-  const randomPath = '/random-series'; // keep it simple; if you have Ziggy route name, you can swap to route('random.series')
-  const go = (extra = {}) =>
-    router.get(randomPath, { ...form, ...extra }, { preserveScroll: true, preserveState: true, replace: true });
+export default function Random({ series, filters, types, genres, tags, languages, statuses }) {
+  const [st, setSt]       = useState(filters?.st ?? '');
+  const [g, setG]         = useState(filters?.g ?? '');
+  const [t, setT]         = useState(filters?.t ?? '');
+  const [lang, setLang]   = useState(filters?.lang ?? '');
+  const [status, setStat] = useState(filters?.status ?? '');
 
-  const onSubmit = (e) => {
-    e.preventDefault();
-    go(); // fetch with current filters
+  const reroll = () => {
+    router.get(route('series.random'), {
+      st, g, t, lang, status,
+      r: Date.now() // cache-buster
+    }, { preserveScroll: true });
   };
 
-  const onReroll = () => {
-    go({ t: Date.now() }); // bust cache, get a new random record
+  const clear = () => {
+    setSt(''); setG(''); setT(''); setLang(''); setStat('');
+    router.get(route('series.random'), { r: Date.now() });
   };
 
-  const rating = useMemo(() => {
-    const v = series?.reviews_avg_rating;
-    if (v == null) return null;
-    const n = Number(v);
-    if (Number.isNaN(n)) return null;
-    return n.toFixed(1);
-  }, [series]);
-
-  const readers = series?.readers_count ?? 0;
+  const title = series ? `Random Series – ${series.title}` : 'Random Series';
 
   return (
-    <Layout>
-      <Head title={`Random Series${series ? ` – ${series.title}` : ''}`} />
+    <Layout title={title}>
+      <Head title={title} />
 
-      <div className="container my-4">
-
-        {/* Header + Actions */}
-        <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3 mb-3">
-          <div>
-            <h1 className="h3 mb-1">Random Series</h1>
-            <div className="text-muted small">
-              Discover something new at random. Use filters, then click <strong>Reroll</strong> to spin again.
-            </div>
-          </div>
-
-          <div className="d-flex gap-2">
-            <button type="button" className="btn btn-outline-secondary" onClick={() => {
-              setForm({ type: '', genre: '', tag: '' });
-              go({ type: '', genre: '', tag: '' });
-            }}>
-              Reset Filters
-            </button>
-            <button type="button" className="btn btn-primary" onClick={onReroll}>
-              <span className="me-2">🎲</span> Reroll
-            </button>
-          </div>
+      <div className="container my-3">
+        <div className="d-flex justify-content-between align-items-center mb-2">
+          <nav aria-label="breadcrumb">
+            <ol className="breadcrumb mb-0">
+              <li className="breadcrumb-item"><Link href="/">Home</Link></li>
+              <li className="breadcrumb-item active">Random Series</li>
+            </ol>
+          </nav>
+          <button className="btn btn-primary" onClick={reroll}>
+            🎲 Random!
+          </button>
         </div>
 
-        {/* Filter Bar */}
-        <form className="card mb-4" onSubmit={onSubmit}>
+        {/* Random card */}
+        <div className="card mb-3">
           <div className="card-body">
-            <div className="row g-3">
-              <div className="col-12 col-md-4">
-                <label className="form-label">Type</label>
-                <select
-                  className="form-select"
-                  value={form.type}
-                  onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}
-                >
-                  <option value="">Any</option>
-                  {types.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="col-12 col-md-4">
-                <label className="form-label">Genre</label>
-                <select
-                  className="form-select"
-                  value={form.genre}
-                  onChange={(e) => setForm((f) => ({ ...f, genre: e.target.value }))}
-                >
-                  <option value="">Any</option>
-                  {genres.map((g) => (
-                    <option key={g.id} value={g.slug}>{g.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="col-12 col-md-4">
-                <label className="form-label">Tag</label>
-                <select
-                  className="form-select"
-                  value={form.tag}
-                  onChange={(e) => setForm((f) => ({ ...f, tag: e.target.value }))}
-                >
-                  <option value="">Any</option>
-                  {tags.map((t) => (
-                    <option key={t.id} value={t.slug}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="mt-3 d-flex gap-2">
-              <button type="submit" className="btn btn-success">Apply Filters</button>
-              <button type="button" className="btn btn-outline-primary" onClick={onReroll}>
-                <span className="me-2">🎲</span> Reroll with Filters
-              </button>
-            </div>
-
-            {debug && (
-              <div className="form-text mt-2">
-                <span className="badge bg-warning text-dark me-2">Debug</span>{debug}
-              </div>
-            )}
-          </div>
-        </form>
-
-        {/* Content */}
-        {!series ? (
-          <div className="alert alert-info">
-            No series matched your current filters. Try relaxing them or hit <strong>Reroll</strong>.
-          </div>
-        ) : (
-          <div className="card shadow-sm">
-            <div className="row g-0">
-
-              {/* Cover */}
-              <div className="col-12 col-md-4">
-                {series.image_url ? (
-                  <img
-                    src={series.image_url}
-                    alt={series.title}
-                    className="img-fluid rounded-start h-100 object-fit-cover"
-                    style={{ minHeight: 280 }}
-                  />
-                ) : (
-                  <div className="d-flex align-items-center justify-content-center bg-light rounded-start"
-                       style={{ minHeight: 280 }}>
-                    <div className="text-muted">No Cover</div>
-                  </div>
-                )}
-              </div>
-
-              {/* Details */}
-              <div className="col-12 col-md-8">
-                <div className="card-body">
-                  <div className="d-flex align-items-start justify-content-between flex-wrap gap-2">
-                    <h2 className="h4 mb-0">{series.title}</h2>
-
-                    {/* Pills: rating + readers */}
-                    <div className="d-flex align-items-center gap-2">
-                      <span className="badge bg-primary-subtle text-primary border">
-                        ★ {rating ?? '—'}
-                      </span>
-                      <span className="badge bg-success-subtle text-success border">
-                        👥 {readers}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Type */}
-                  {series.type && (
-                    <div className="mt-2">
-                      <span className="badge bg-secondary">{series.type}</span>
-                    </div>
+            {!series ? (
+              <div className="text-muted">No matching series yet. Try changing filters and hit <strong>Random!</strong></div>
+            ) : (
+              <div className="d-flex">
+                {/* Cover */}
+                <div className="me-3">
+                  {series.image_url ? (
+                    <img
+                      src={series.image_url}
+                      alt={series.title}
+                      className="rounded"
+                      style={{ width: 220, height: 300, objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div className="bg-light rounded" style={{ width: 220, height: 300 }} />
                   )}
+                </div>
+
+                {/* Right column */}
+                <div className="flex-grow-1">
+                  <div className="d-flex justify-content-between align-items-start">
+                    <h3 className="card-title mb-1">
+                      <Link href={`/series/${series.slug}`} className="text-decoration-none">
+                        {series.title}
+                      </Link>
+                    </h3>
+                    <div className="ms-2">
+                      {/* quick pills */}
+                      {series.reviews_avg_rating && (
+                        <Badge className="bg-warning text-dark">
+                          ⭐ {parseFloat(series.reviews_avg_rating).toFixed(1)}
+                        </Badge>
+                      )}
+                      <Badge className="bg-info text-dark">👥 {series.readers_count ?? 0}</Badge>
+                      <Badge className="bg-light text-dark border">📝 {series.reviews_count ?? 0}</Badge>
+                    </div>
+                  </div>
+
+                  <div className="mb-2 small text-muted">
+                    <strong className="me-2">{series.type?.toUpperCase()}</strong>
+                    {series.language && <>Language: <Link href={route('series.random', { lang: series.language })}>{series.language}</Link></>}
+                    {series.status_in_coo && <span className="ms-2">Status: {series.status_in_coo}</span>}
+                  </div>
 
                   {/* Genres */}
-                  {Array.isArray(series.genres) && series.genres.length > 0 && (
-                    <div className="mt-3">
-                      <div className="fw-semibold small text-uppercase text-muted mb-1">Genres</div>
-                      <div className="d-flex flex-wrap gap-2">
-                        {series.genres.map((g) => (
-                          <span key={g.slug} className="badge bg-light text-dark border">{g.name}</span>
-                        ))}
-                      </div>
+                  {(series.genres?.length ?? 0) > 0 && (
+                    <div className="mb-2">
+                      {series.genres.map(g => (
+                        <Link key={g.slug}
+                              className="text-decoration-none"
+                              href={route('series.random', { ...filters, g: g.slug, r: Date.now() })}>
+                          <Badge>{g.name}</Badge>
+                        </Link>
+                      ))}
                     </div>
                   )}
 
                   {/* Tags */}
-                  {Array.isArray(series.tags) && series.tags.length > 0 && (
-                    <div className="mt-3">
-                      <div className="fw-semibold small text-uppercase text-muted mb-1">Tags</div>
-                      <div className="d-flex flex-wrap gap-2">
-                        {series.tags.map((t) => (
-                          <span key={t.slug} className="badge bg-light text-dark border">{t.name}</span>
-                        ))}
-                      </div>
+                  {(series.tags?.length ?? 0) > 0 && (
+                    <div className="mb-2">
+                      <div className="fw-semibold mb-1">Tags:</div>
+                      {series.tags.slice(0, 18).map(tag => (
+                        <Link key={tag.slug}
+                              className="text-decoration-none"
+                              href={route('series.random', { ...filters, t: tag.slug, r: Date.now() })}>
+                          <Badge className="bg-light text-dark border">{tag.name}</Badge>
+                        </Link>
+                      ))}
                     </div>
                   )}
 
-                  {/* Description */}
+                  {/* Description (clamped) */}
                   {series.description && (
-                    <div className="mt-3">
-                      <p className="mb-0" style={{ whiteSpace: 'pre-line' }}>
-                        {series.description.length > 560
-                          ? `${series.description.slice(0, 560)}…`
-                          : series.description}
-                      </p>
-                    </div>
+                    <p className="mb-0 text-secondary" style={{
+                      display: '-webkit-box',
+                      WebkitLineClamp: 3,
+                      WebkitBoxOrient: 'vertical',
+                      overflow: 'hidden'
+                    }}>
+                      {series.description}
+                    </p>
                   )}
-
-                  {/* Actions */}
-                  <div className="mt-4 d-flex flex-wrap gap-2">
-                    <Link
-                      href={`/series/${series.slug}`}
-                      className="btn btn-primary"
-                    >
-                      View Full Series
-                    </Link>
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={onReroll}
-                    >
-                      <span className="me-2">🎲</span> Reroll
-                    </button>
-                  </div>
                 </div>
               </div>
+            )}
+          </div>
+        </div>
 
+        {/* Filters (NU-style lightweight) */}
+        <div className="card mb-4">
+          <div className="card-header d-flex justify-content-between align-items-center">
+            <strong>Filters</strong>
+            <button className="btn btn-sm btn-outline-secondary" onClick={clear}>Clear Filters</button>
+          </div>
+          <div className="card-body">
+            <div className="row g-3">
+              <div className="col-md-3">
+                <label className="form-label">Series Type</label>
+                <select className="form-select" value={st} onChange={e => setSt(e.target.value)}>
+                  <option value="">Any</option>
+                  {(types ?? []).map(tp => <option key={tp} value={tp}>{tp}</option>)}
+                </select>
+              </div>
+              <div className="col-md-3">
+                <label className="form-label">Genre</label>
+                <select className="form-select" value={g} onChange={e => setG(e.target.value)}>
+                  <option value="">Any</option>
+                  {(genres ?? []).map(gg => <option key={gg.slug} value={gg.slug}>{gg.name}</option>)}
+                </select>
+              </div>
+              <div className="col-md-3">
+                <label className="form-label">Tag</label>
+                <select className="form-select" value={t} onChange={e => setT(e.target.value)}>
+                  <option value="">Any</option>
+                  {(tags ?? []).map(tt => <option key={tt.slug} value={tt.slug}>{tt.name}</option>)}
+                </select>
+              </div>
+              <div className="col-md-3">
+                <label className="form-label">Status</label>
+                <select className="form-select" value={status} onChange={e => setStat(e.target.value)}>
+                  <option value="">Any</option>
+                  {(statuses ?? []).map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <div className="fw-semibold mb-2">Language</div>
+              {(languages ?? []).map(l => (
+                <button
+                  key={l}
+                  type="button"
+                  className={`btn btn-sm me-2 mb-2 ${lang === l ? 'btn-primary' : 'btn-outline-secondary'}`}
+                  onClick={() => setLang(lang === l ? '' : l)}
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-3 text-end">
+              <button className="btn btn-primary" onClick={reroll}>Apply & Random!</button>
             </div>
           </div>
-        )}
+        </div>
       </div>
     </Layout>
   );

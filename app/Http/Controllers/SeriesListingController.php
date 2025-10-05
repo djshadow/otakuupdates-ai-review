@@ -11,16 +11,26 @@ class SeriesListingController extends Controller
     public function index(Request $request)
     {
         $q = Series::query()
-            ->where('approved', 1)
-            ->leftJoin('series_metrics as sm', 'sm.series_id', '=', 'series.id');
+            ->where('approved', true)
+            ->leftJoin('series_metrics as sm', 'sm.series_id', '=', 'series.id')
+            ->select([
+                'series.id','series.title','series.slug','series.type','series.image',
+                'sm.reviews_avg','sm.readers_count','sm.last_chapter_at'
+            ])
+            ->with(['genres:id,name,slug','tags:id,name,slug']);
 
-        if ($title = trim((string)($request->query('title') ?? $request->query('q')))) {
-            $q->where('series.title','like',"%{$title}%");
+        // Filters
+        $title = trim((string) $request->query('title', ''));
+        $type  = trim((string) $request->query('type', ''));
+        $letter= $request->query('letter');
+
+        if ($title !== '') {
+            $q->where('series.title', 'like', "%{$title}%");
         }
-        if ($type = trim((string)$request->query('type'))) {
+        if ($type !== '' && $type !== 'any' && $type !== 'all') {
             $q->where('series.type', $type);
         }
-        if ($letter = $request->query('letter')) {
+        if ($letter) {
             if ($letter === '0-9') {
                 $q->whereRaw('LEFT(series.title,1) REGEXP "^[0-9]"');
             } else {
@@ -28,18 +38,26 @@ class SeriesListingController extends Controller
             }
         }
 
-        $q->select([
-            'series.id','series.title','series.slug','series.type','series.image',
-            'sm.readers_count','sm.reviews_avg_rating','sm.last_chapter_at',
-        ])
-        ->orderBy('series.title');
+        // Sort (A–Z primary; allow “last updated” toggle)
+        $sort = $request->query('sort', 'title_asc');
+        switch ($sort) {
+            case 'last_update_desc':
+                $q->orderBy('sm.last_chapter_at', 'desc')->orderBy('series.title'); break;
+            case 'last_update_asc':
+                $q->orderBy('sm.last_chapter_at', 'asc')->orderBy('series.title'); break;
+            case 'title_desc':
+                $q->orderBy('series.title','desc'); break;
+            case 'title_asc':
+            default:
+                $q->orderBy('series.title','asc'); break;
+        }
 
         $seriesList = $q->paginate(30)->withQueryString();
         $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
         return Inertia::render('Series/Listing', [
             'seriesList' => $seriesList,
-            'filters'    => $request->only('type','title','q','letter'),
+            'filters'    => $request->only('type','title','letter','sort'),
             'types'      => \App\Models\Series::TYPES,
             'letters'    => array_merge(['0-9'], range('A','Z')),
         ]);
