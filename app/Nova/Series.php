@@ -8,7 +8,7 @@ use Laravel\Nova\Fields\Code;
 use Laravel\Nova\Fields\Date;
 use Laravel\Nova\Fields\HasMany;
 use Laravel\Nova\Fields\ID;
-use Laravel\Nova\Fields\Image as NovaImage;
+use Laravel\Nova\Fields\Image;
 use Laravel\Nova\Fields\Number;
 use Laravel\Nova\Fields\Select;
 use Laravel\Nova\Fields\Text;
@@ -63,7 +63,7 @@ class Series extends Resource
                 ->step(0.1)->min(0)->max(10)
                 ->hideFromIndex(),
 
-            NovaImage::make('Image', 'image')
+            Image::make('Image')
                 ->disk('public')
                 ->path('series')              // files go in storage/app/public/series
                 ->prunable()

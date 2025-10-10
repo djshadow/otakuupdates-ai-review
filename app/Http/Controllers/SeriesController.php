@@ -5,23 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\Series;
 use App\Models\Genre;
 use App\Models\Tag;
+use App\Models\Group;
 use App\Models\Review;
 use App\Models\ReviewLike;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
-/**
- * Controller for managing series CRUD actions and public listings.
- *
- * This class has been updated to correctly store uploaded cover images
- * into the Series model's `image` attribute.  The Nova configuration
- * expects the image to be stored on the `public` disk under the
- * `series/` directory, and the Series model includes an accessor
- * (`image_url`) to generate a public URL.  Previously this controller
- * wrote to a non‑existent `cover_image` attribute with a `/storage/` prefix,
- * which prevented locally uploaded images from showing on the front end.
- */
 class SeriesController extends Controller
 {
     public function index(Request $request)
@@ -31,34 +21,65 @@ class SeriesController extends Controller
             ->select([
                 'id','title','slug','type','image','description',
                 'language','original_publisher','english_publisher',
+                'created_at','updated_at',
             ])
             ->with(['genres:id,name,slug', 'tags:id,name,slug'])
             ->withAvg('reviews', 'rating')
             ->withCount(['chapters','readers','reviews']);
 
-        // --- basic filters you already had ---
-        if ($title = trim((string) $request->query('title'))) {
+        // -------------------------------
+        // Title / "contains"
+        // -------------------------------
+        $title = trim((string)($request->query('title') ?? $request->query('contains') ?? ''));
+        if ($title !== '') {
             $q->where('title', 'like', "%{$title}%");
         }
-        if ($type = \App\Models\Series::normalizeType($request->query('type'))) {
-            $q->where('type', $type);
+
+        // -------------------------------
+        // TYPE: multi-select (?types=a,b,...) + compat (?type= / ?st=)
+        // -------------------------------
+        $typesCsv = (string)($request->query('types') ?? '');
+        $types = array_values(array_filter(array_map(
+            fn ($t) => \App\Models\Series::normalizeType($t),
+            array_map('trim', explode(',', $typesCsv))
+        )));
+        $singleType = \App\Models\Series::normalizeType(
+            $request->query('type') ?? $request->query('st')
+        );
+
+        if ($types) {
+            $q->whereIn('type', $types);
+        } elseif ($singleType) {
+            $q->where('type', $singleType);
         }
 
-        // ---------------------------------------------------------------------
-        // Genres include / exclude with AND / OR logic
-        // ---------------------------------------------------------------------
-        $genresLogic = strtolower((string) $request->query('genres_logic', 'and'));
-        $genresInc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('genres_inc', '')))));
-        $genresExc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('genres_exc', '')))));
+        // -------------------------------
+        // LANGUAGE: multi-select (?languages=JP,KR,EN)
+        // -------------------------------
+        $languagesCsv = (string)($request->query('languages') ?? $request->query('language') ?? '');
+        $languages = array_values(array_filter(array_map('trim', explode(',', $languagesCsv))));
+        if ($languages) {
+            $q->whereIn('language', $languages);
+        }
+
+        // -------------------------------
+        // GENRES: tri-state include/exclude + AND/OR
+        // Accept both: genres_logic|genre_mode, genres_inc|genres_include, genres_exc|genres_exclude
+        // -------------------------------
+        $genresLogic = strtolower((string)($request->query('genres_logic') ?? $request->query('genre_mode') ?? 'and'));
+        $genresInc   = array_values(array_filter(array_map('trim', explode(',', (string)(
+            $request->query('genres_inc') ?? $request->query('genres_include') ?? ''
+        )))));
+        $genresExc   = array_values(array_filter(array_map('trim', explode(',', (string)(
+            $request->query('genres_exc') ?? $request->query('genres_exclude') ?? ''
+        )))));
 
         if ($genresInc) {
             if ($genresLogic === 'and') {
-                // chain a whereHas for each slug (simple & performs well with indexes)
                 foreach ($genresInc as $slug) {
                     $q->whereHas('genres', fn($sub) => $sub->where('genres.slug', $slug));
                 }
             } else {
-                // OR
                 $q->whereHas('genres', fn($sub) => $sub->whereIn('genres.slug', $genresInc));
             }
         }
@@ -66,12 +87,16 @@ class SeriesController extends Controller
             $q->whereDoesntHave('genres', fn($sub) => $sub->whereIn('genres.slug', $genresExc));
         }
 
-        // ---------------------------------------------------------------------
-        // Tags include / exclude with AND / OR logic
-        // ---------------------------------------------------------------------
-        $tagsLogic = strtolower((string) $request->query('tags_logic', 'or'));
-        $tagsInc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('tags_inc', '')))));
-        $tagsExc   = array_values(array_filter(array_map('trim', explode(',', (string) $request->query('tags_exc', '')))));
+        // -------------------------------
+        // TAGS: tri-state include/exclude + AND/OR (same dual-key support)
+        // -------------------------------
+        $tagsLogic = strtolower((string)($request->query('tags_logic') ?? $request->query('tag_mode') ?? 'or'));
+        $tagsInc   = array_values(array_filter(array_map('trim', explode(',', (string)(
+            $request->query('tags_inc') ?? $request->query('tags_include') ?? ''
+        )))));
+        $tagsExc   = array_values(array_filter(array_map('trim', explode(',', (string)(
+            $request->query('tags_exc') ?? $request->query('tags_exclude') ?? ''
+        )))));
 
         if ($tagsInc) {
             if ($tagsLogic === 'and') {
@@ -86,43 +111,81 @@ class SeriesController extends Controller
             $q->whereDoesntHave('tags', fn($sub) => $sub->whereIn('tags.slug', $tagsExc));
         }
 
-        // --- sorting similar to your earlier version (feel free to extend) ---
-        $sort = (string) $request->query('sort', 'updated'); // updated|title|rating|readers
-        $dir  = strtolower((string) $request->query('dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        // -------------------------------
+        // SORT: NU-style keys + previous names
+        // -------------------------------
+        $order = strtolower((string)($request->query('order') ?? $request->query('dir') ?? 'desc'));
+        $order = $order === 'asc' ? 'asc' : 'desc';
 
-        switch ($sort) {
-            case 'title':
-                $q->orderBy('title', $dir);
-                break;
-            case 'rating':
-                $q->orderBy('reviews_avg_rating', $dir)->orderBy('title');
-                break;
-            case 'readers':
-                $q->orderBy('readers_count', $dir)->orderBy('title');
-                break;
-            case 'updated':
-            default:
-                $q->orderByDesc('updated_at')->orderBy('title');
-                break;
+        $sortKey = (string)($request->query('sort') ?? 'sdate'); // NU default "last updated"
+        $map = [
+            // NU-style keys
+            'sdate'   => ['updated_at', null],
+            'title'   => ['title', null],
+            'rate'    => ['reviews_avg_rating', 'title'],
+            'ch'      => ['chapters_count', 'title'],
+            'readers' => ['readers_count', 'title'],
+            'reviews' => ['reviews_count', 'title'],
+            'cdate'   => ['created_at', null],
+            // Back-compat
+            'updated' => ['updated_at', null],
+            'rating'  => ['reviews_avg_rating', 'title'],
+        ];
+        if (!isset($map[$sortKey])) {
+            $sortKey = 'sdate';
+        }
+        [$primaryCol, $secondaryCol] = $map[$sortKey];
+        $q->orderBy($primaryCol, $order);
+        if ($secondaryCol) {
+            $q->orderBy($secondaryCol, 'asc');
         }
 
+        // -------------------------------
+        // Build result
+        // -------------------------------
         $seriesList = $q->paginate(30)->withQueryString();
         $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
-        // send full lists so the UI can render searchable dropdowns / grids
+        // Options for UI
         $genreOptions = Genre::orderBy('name')->get(['id','name','slug']);
         $tagOptions   = Tag::orderBy('name')->get(['id','name','slug']);
+        $groupOptions = Group::orderBy('name')->get(['id','name','slug']);
+        $languageOptions = Series::query()
+            ->whereNotNull('language')->where('language', '!=', '')
+            ->select('language')->distinct()->orderBy('language')->pluck('language');
+
+        $sortables = [
+            ['label' => 'Last Updated', 'value' => 'last_updated', 'nu' => 'sdate'],
+            ['label' => 'Title',        'value' => 'title',        'nu' => 'title'],
+            ['label' => 'Rating',       'value' => 'rating',       'nu' => 'rate'],
+            ['label' => 'Chapters',     'value' => 'chapters',     'nu' => 'ch'],
+            ['label' => 'Readers',      'value' => 'readers',      'nu' => 'readers'],
+            ['label' => 'Reviews',      'value' => 'reviews',      'nu' => 'reviews'],
+            ['label' => 'Created',      'value' => 'created',      'nu' => 'cdate'],
+        ];
 
         return Inertia::render('Series/Finder', [
             'seriesList' => $seriesList,
-            'filters'    => $request->only([
-                'title','type',
-                'genres_logic','genres_inc','genres_exc',
-                'tags_logic','tags_inc','tags_exc',
-                'sort','dir'
-            ]),
+            'filters'    => [
+                'title'        => $title,
+                'types'        => implode(',', $types),
+                'type'         => $singleType, // compat for older UI
+                'languages'    => implode(',', $languages),
+                'genres_logic' => $genresLogic,
+                'genres_inc'   => implode(',', $genresInc),
+                'genres_exc'   => implode(',', $genresExc),
+                'tags_logic'   => $tagsLogic,
+                'tags_inc'     => implode(',', $tagsInc),
+                'tags_exc'     => implode(',', $tagsExc),
+                'sort'         => $sortKey,
+                'dir'          => $order,
+            ],
             'genres'     => $genreOptions,
             'tags'       => $tagOptions,
+            'groups'     => $groupOptions,
+            'types'      => \App\Models\Series::TYPES,
+            'languages'  => $languageOptions,
+            'sortables'  => array_map(fn ($s) => ['label' => $s['label'], 'value' => $s['value']], $sortables),
         ]);
     }
 
@@ -145,6 +208,7 @@ class SeriesController extends Controller
             'title'       => 'required|string|max:255',
             'type'        => 'required|in:webnovel,publishednovel,lightnovel,manga,manhwa,manhua,anime,donghua,aeni,kdrama,jdrama,cdrama',
             'description' => 'nullable|string',
+            'image_url'   => 'nullable|url',
             'cover_image' => 'nullable|image|max:2048',
         ]);
 
@@ -155,12 +219,11 @@ class SeriesController extends Controller
         $series->type        = $data['type'];
         $series->description = $data['description'] ?? null;
 
-        // Save uploaded cover image into the Series model's `image` attribute.
-        // We store only the relative path (without leading `/storage/`) so that
-        // Series::getImageUrlAttribute() can generate the public URL correctly.
-        if (!empty($data['cover_image'])) {
-            $path = $request->file('cover_image')->store('series', 'public');
-            $series->image = $path;
+        if ($request->filled('image_url')) {
+            $series->image = (string) $request->string('image_url');
+            $series->importImageIfExternal(); // download & set local path
+        } elseif ($request->hasFile('cover_image')) {
+            $series->image = $request->file('cover_image')->store('series', 'public');
         }
 
         $series->save();
@@ -170,31 +233,27 @@ class SeriesController extends Controller
 
     public function show(Series $series, Request $request)
     {
-        // ---- FIX: define $sort once, always ----
-        $sort = $request->query('sort', 'date'); // allowed: 'date' | 'likes'
+        $sort = $request->query('sort', 'date'); // 'date' | 'likes'
         if (!in_array($sort, ['date', 'likes'], true)) {
             $sort = 'date';
         }
 
-        // Load related data for the page
         $series->load([
             'chapters' => function ($q) {
-                // If you have status/approved on chapters, apply here.
                 $q->with('group')->latest('date');
             },
             'genres',
             'tags',
         ]);
 
-        // Build reviews with like counts and sorting
         $reviewsQuery = Review::with(['user'])
             ->withCount('likes')
             ->where('series_id', $series->id);
 
-        // Hide auto-hidden reviews for normal users
         $user     = Auth::user();
         $userRole = $user->role ?? null;
         $isMod    = $user && in_array($userRole, ['admin', 'moderator'], true);
+
         if (!$isMod) {
             $reviewsQuery->where('hidden', false);
         }
@@ -205,10 +264,8 @@ class SeriesController extends Controller
             $reviewsQuery->orderByDesc('created_at');
         }
 
-        // Paginate the reviews (e.g. 10 per page)
-        $reviews = $reviewsQuery->paginate(10)->withQueryString();  // keep sort query string during pagination
+        $reviews = $reviewsQuery->paginate(10)->withQueryString();
 
-        // Mark liked_by_me for current user
         if ($user) {
             $likedIds = ReviewLike::where('user_id', $user->id)
                 ->whereIn('review_id', $reviews->pluck('id'))
@@ -218,67 +275,39 @@ class SeriesController extends Controller
             }
         }
 
-        // If moderator, include report counts and report details
         if ($isMod) {
             $reviews->load('reports.user');
-            // Alternatively: $reviewsQuery->withCount('reports') before paginate to get $rev->reports_count
         }
 
-        // Pass data to Inertia
-        $series->load([
-            'chapters' => function ($q) {
-                // If you have status/approved on chapters, apply here.
-                $q->with('group')->latest('date');
-            },
-            'genres',
-            'tags',
-        ]);
-        $avg = round((float) $reviews->avg('rating'), 1);
-        $series->setAttribute('avg_rating', $avg);
-        if (empty($series->rating)) {
-            $series->setAttribute('rating', $avg);
-        }
-        $myReview = $user
-            ? Review::where('series_id', $series->id)->where('user_id', $user->id)->first()
-            : null;
-
-        // Include an auth user info with mod flag
-        $authUserData = null;
-        if ($user) {
-            $authUserData = [
-                'id'         => $user->id,
-                'name'       => $user->name,
-                'isModerator' => $isMod,  // flag for frontend to show mod controls
-            ];
-        }
-
-        // Attach sorted/augmented reviews onto the series relation for the frontend
         $series->setRelation('reviews', $reviews);
 
-        // Compute & expose average rating for the header widget
         $avg = round((float) $reviews->avg('rating'), 1);
         $series->setAttribute('avg_rating', $avg);
         if (empty($series->rating)) {
             $series->setAttribute('rating', $avg);
         }
 
-        // Reading list pivot status for this user (if any)
         $userPivotStatus = null;
         if (Auth::check()) {
-            $pivot = Auth::user()
-                ->readingLists()
-                ->where('series_id', $series->id)
-                ->first();
+            $pivot = Auth::user()->readingLists()->where('series_id', $series->id)->first();
             if ($pivot) {
                 $userPivotStatus = $pivot->pivot->status;
             }
         }
 
+        $authUserData = $user ? [
+            'id'          => $user->id,
+            'name'        => $user->name,
+            'isModerator' => $isMod,
+        ] : null;
+
         return Inertia::render('Series/Show', [
             'series'          => $series,
             'chapters'        => $series->chapters,
-            'reviews'         => $reviews,      // reviews FIRST in UI
-            'myReview'        => $myReview,     // if present, lock editor and show banner
+            'reviews'         => $reviews,
+            'myReview'        => $user
+                ? Review::where('series_id', $series->id)->where('user_id', $user->id)->first()
+                : null,
             'userPivotStatus' => $userPivotStatus,
             'sort'            => $sort,
             'auth'            => ['user' => $authUserData],
@@ -298,6 +327,7 @@ class SeriesController extends Controller
             'title'       => 'required|max:255',
             'type'        => 'required|in:webnovel,publishednovel,lightnovel,manga,manhwa,manhua,anime,donghua,aeni,kdrama,jdrama,cdrama',
             'description' => 'nullable',
+            'image_url'   => 'nullable|url',
             'cover_image' => 'nullable|image|max:2048',
         ]);
 
@@ -305,10 +335,11 @@ class SeriesController extends Controller
         $series->type        = $data['type'];
         $series->description = $data['description'] ?? $series->description;
 
-        // Update the cover image if one is provided.
-        if (!empty($data['cover_image'])) {
-            $path = $request->file('cover_image')->store('series', 'public');
-            $series->image = $path;
+        if ($request->filled('image_url')) {
+            $series->image = (string) $request->string('image_url');
+            $series->importImageIfExternal();
+        } elseif ($request->hasFile('cover_image')) {
+            $series->image = $request->file('cover_image')->store('series', 'public');
         }
 
         $series->save();

@@ -1,103 +1,508 @@
-import React, { useMemo, useState } from 'react';
-import { Head, Link, router } from '@inertiajs/react';
-import Layout from '@/Layouts/Layout';
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Head, Link, router, usePage } from "@inertiajs/react";
+import Layout from "@/Layouts/Layout";
 
-const Badge = ({ children }) => (
-  <span className="badge bg-secondary me-1 mb-1">{children}</span>
-);
+/* ===================== helpers ===================== */
+const parseCSV = (s) =>
+  (s || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
 
-export default function Finder({ seriesList, filters, genres, tags, types, languages, sortables }) {
-  const list   = seriesList?.data ?? [];
-  const links  = seriesList?.links ?? [];
+const toCSV = (arr) => (arr && arr.length ? arr.join(",") : undefined);
 
-  // ----- state (initialize from filters) -----
-  const [title, setTitle]                 = useState(filters?.title || filters?.contains || '');
-  const [type, setType]                   = useState(filters?.type || '');
-  const [languageCsv, setLanguageCsv]     = useState(filters?.languages || '');
-  const [groupsInc, setGroupsInc]         = useState(filters?.groups_include || '');
-  const [groupsExc, setGroupsExc]         = useState(filters?.groups_exclude || '');
-  const [pubOInc, setPubOInc]             = useState(filters?.publisher_original_include || '');
-  const [pubOExc, setPubOExc]             = useState(filters?.publisher_original_exclude || '');
-  const [pubEInc, setPubEInc]             = useState(filters?.publisher_english_include || '');
-  const [pubEExc, setPubEExc]             = useState(filters?.publisher_english_exclude || '');
-  const [genresInc, setGenresInc]         = useState(filters?.genres_include || '');
-  const [genresExc, setGenresExc]         = useState(filters?.genres_exclude || '');
-  const [genreMode, setGenreMode]         = useState(filters?.genre_mode || 'and');
-  const [tagsInc, setTagsInc]             = useState(filters?.tags_include || '');
-  const [tagsExc, setTagsExc]             = useState(filters?.tags_exclude || '');
-  const [tagMode, setTagMode]             = useState(filters?.tag_mode || 'or');
-  const [chaptersMin, setChaptersMin]     = useState(filters?.chapters_min || '');
-  const [reviewsMin, setReviewsMin]       = useState(filters?.reviews_min || '');
-  const [ratingsMin, setRatingsMin]       = useState(filters?.ratings_min || '');
-  const [readersMin, setReadersMin]       = useState(filters?.readers_min || '');
-  const [ratingMin, setRatingMin]         = useState(filters?.rating_min || '');
-  const [freqMax, setFreqMax]             = useState(filters?.release_freq_max || '');
-  const [firstMin, setFirstMin]           = useState(filters?.first_release_min || '');
-  const [lastMin, setLastMin]             = useState(filters?.last_release_min || '');
-  const [sortBy,  setSortBy]              = useState(filters?.sort_by || (() => {
-  const m = { sdate:'last_updated', title:'title', rate:'rating', ch:'chapters', readers:'readers', reviews:'reviews', cdate:'created' };
-  return m[filters?.sort] || 'last_updated';
-})());
-  const [sortDir, setSortDir]              = useState(filters?.sort_dir || filters?.order || 'desc');
+const titleCase = (s) =>
+  (s || "")
+    .split(/[_-]/g)
+    .join(" ")
+    .replace(/\b\w/g, (m) => m.toUpperCase());
 
-  const letterHelp                         = 'For publishers, groups, languages, tags/genres: enter comma-separated values.';
+const saveCollapsed = (v) => {
+  try {
+    localStorage.setItem("finder.filtersCollapsed", v ? "1" : "0");
+  } catch {}
+};
+const loadCollapsed = () => {
+  try {
+    return localStorage.getItem("finder.filtersCollapsed") === "1";
+  } catch {}
+  return false;
+};
 
-  // convenience lists
-  const genreSlugs = useMemo(() => (genres ?? []).map(g => g.slug).join(', '), [genres]);
-  const tagSlugs   = useMemo(() => (tags ?? []).map(t => t.slug).join(', '), [tags]);
+const listToOptions = (list) =>
+  Array.from(new Set(list || [])).map((x) => ({ value: x, label: x }));
 
-  const submit = (e) => {
-    e?.preventDefault?.();
+/* ===================== Tri-state Genre pill ===================== */
+/** state: "inc" | "exc" | null (✔ include / ⛔ exclude / neutral) */
+function GenrePill({ name, slug, state, onCycle }) {
+  let cls = "btn btn-sm rounded-pill me-2 mb-2 ";
+  let icon = "◻";
+  if (state === "inc") {
+    cls += "btn-success";
+    icon = "✔";
+  } else if (state === "exc") {
+    cls += "btn-danger text-decoration-line-through";
+    icon = "⛔";
+  } else {
+    cls += "btn-outline-secondary";
+  }
+  const title =
+    state === "inc"
+      ? "Included (click to exclude)"
+      : state === "exc"
+      ? "Excluded (click to clear)"
+      : "Not selected (click to include)";
+  return (
+    <button type="button" className={cls} onClick={() => onCycle(slug)} title={title}>
+      <span className="me-1">{icon}</span>
+      {name}
+    </button>
+  );
+}
 
-    // Always include these:
-    const params = {
-      sf: 1,
-    };
+/* ===================== Typeahead + tokens (pure React) ===================== */
+/**
+ * props:
+ *  - id, label, placeholder
+ *  - options: [{ value, label }]
+ *  - selected: [value]; onChange(newSelected)
+ *  - freeInput: allow adding non-suggested text by Enter (default true)
+ */
+function TypeaheadMulti({
+  id,
+  label,
+  placeholder,
+  options,
+  selected,
+  onChange,
+  freeInput = true,
+}) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [hi, setHi] = useState(0);
+  const wrapRef = useRef(null);
+  const inputRef = useRef(null);
 
-    // Map internal sort -> NU-like short keys
-    const sortMap = {
-      last_updated: 'sdate',
-      title:        'title',
-      rating:       'rate',
-      chapters:     'ch',
-      readers:      'readers',
-      reviews:      'reviews',
-      created:      'cdate',
-    };
-    const nuSort = sortMap[sortBy] || 'sdate';
-    params.sort  = nuSort;              // ALWAYS include
-    params.order = (sortDir || 'desc'); // ALWAYS include
+  const optsMap = useMemo(() => {
+    const m = new Map();
+    options.forEach((o) => m.set(o.value, o.label));
+    return m;
+  }, [options]);
 
-    // Only include non-empty filters below
-    if (title)              params.contains = title;
-    if (type)               params.st = type; // series type = st
-    if (languageCsv)        params.languages = languageCsv;
-    if (groupsInc)          params.groups_include = groupsInc;
-    if (groupsExc)          params.groups_exclude = groupsExc;
-    if (pubOInc)            params.publisher_original_include = pubOInc;
-    if (pubOExc)            params.publisher_original_exclude = pubOExc;
-    if (pubEInc)            params.publisher_english_include = pubEInc;
-    if (pubEExc)            params.publisher_english_exclude = pubEExc;
-    if (genresInc)          params.genres_include = genresInc;
-    if (genresExc)          params.genres_exclude = genresExc;
-    if (genreMode !== 'and') params.genre_mode = genreMode;
-    if (tagsInc)            params.tags_include = tagsInc;
-    if (tagsExc)            params.tags_exclude = tagsExc;
-    if (tagMode !== 'or')   params.tag_mode = tagMode;
-    if (chaptersMin)        params.chapters_min = chaptersMin;
-    if (reviewsMin)         params.reviews_min  = reviewsMin;
-    if (ratingsMin)         params.ratings_min  = ratingsMin;
-    if (readersMin)         params.readers_min  = readersMin;
-    if (ratingMin)          params.rating_min   = ratingMin;
-    if (freqMax)            params.release_freq_max = freqMax;
-    if (firstMin)           params.first_release_min = firstMin;
-    if (lastMin)            params.last_release_min  = lastMin;
+  const filtered = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    const out = options.filter((o) => {
+      if (selected.includes(o.value)) return false;
+      if (!query) return true;
+      return (
+        o.label.toLowerCase().includes(query) ||
+        o.value.toLowerCase().includes(query)
+      );
+    });
+    return out.slice(0, 100);
+  }, [q, options, selected]);
 
-    router.get(route('series.finder'), params, { preserveScroll: true });
+  const add = (val) => {
+    const v = (val || "").trim();
+    if (!v) return;
+    if (!selected.includes(v)) onChange([...selected, v]);
+    setQ("");
+    setHi(0);
+    setOpen(true);
+    inputRef.current?.focus();
   };
 
+  const remove = (val) => onChange(selected.filter((v) => v !== val));
+
+  const onKeyDown = (e) => {
+    if (!open && ["ArrowDown", "ArrowUp"].includes(e.key)) {
+      setOpen(true);
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHi((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHi((i) => Math.max(i - 1, 0));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const pick = filtered[hi];
+      if (pick) add(pick.value);
+      else if (freeInput && q.trim()) add(q.trim());
+    } else if (e.key === "Escape") {
+      setOpen(false);
+    } else if (e.key === "Backspace" && q === "" && selected.length) {
+      onChange(selected.slice(0, -1));
+    }
+  };
+
+  // close on outside click
+  useEffect(() => {
+    const handler = (e) => {
+      if (!wrapRef.current) return;
+      if (!wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  return (
+    <div className="mb-3" ref={wrapRef}>
+      {label && (
+        <label className="form-label" htmlFor={id}>
+          {label}
+        </label>
+      )}
+      <div className="position-relative">
+        <input
+          id={id}
+          ref={inputRef}
+          className="form-control"
+          placeholder={placeholder}
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setOpen(true);
+            setHi(0);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={onKeyDown}
+          autoComplete="off"
+        />
+        {open && (
+          <div
+            className="dropdown-menu show w-100 mt-1"
+            style={{ maxHeight: 320, overflowY: "auto", zIndex: 1000 }}
+          >
+            {filtered.length === 0 && (
+              <div className="dropdown-item text-muted">No matches…</div>
+            )}
+            {filtered.map((o, idx) => (
+              <button
+                type="button"
+                key={o.value}
+                className={`dropdown-item d-flex justify-content-between ${
+                  idx === hi ? "active" : ""
+                }`}
+                onMouseEnter={() => setHi(idx)}
+                onClick={() => add(o.value)}
+              >
+                <span>{o.label}</span>
+                <small className="text-muted">{o.value}</small>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* tokens */}
+      <div className="mt-2">
+        {selected.map((val) => (
+          <span
+            key={val}
+            className="badge rounded-pill text-bg-light me-2 mb-2"
+            title={val}
+          >
+            {optsMap.get(val) || val}{" "}
+            <button
+              type="button"
+              className="btn btn-sm btn-link p-0 ms-1 align-baseline"
+              onClick={() => remove(val)}
+              aria-label={`Remove ${optsMap.get(val) || val}`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ===================== Page ===================== */
+export default function Finder() {
+  const { props } = usePage();
+  const {
+    seriesList,
+    filters = {},
+    genres = [],
+    tags: tagsFromServer = [],
+    groups: groupsFromServer = [],
+    types: typesFromServer = [],
+    languages: langsFromServer = [],
+
+    // Optional suggestion arrays (can be empty)
+    publishersOriginal = [],
+    publishersEnglish = [],
+    producersOriginal = [],
+    producersEnglish = [],
+    readingListOptions = ["Reading", "Completed", "Dropped", "Plan to Read"],
+  } = props;
+
+  const results = seriesList?.data ?? [];
+  const links = seriesList?.links ?? [];
+
+  /* collapsed */
+  const [collapsed, setCollapsed] = useState(loadCollapsed());
+  const toggleCollapsed = () => setCollapsed((v) => (saveCollapsed(!v), !v));
+
+  /* sort (NU keys to UI) */
+  const sortMap = {
+    last_updated: "sdate",
+    title: "title",
+    rating: "rate",
+    chapters: "ch",
+    readers: "readers",
+    reviews: "reviews",
+    created: "cdate",
+  };
+  const sortRev = Object.fromEntries(Object.entries(sortMap).map(([k, v]) => [v, k]));
+  const [sortBy, setSortBy] = useState(
+    sortRev[filters.sort || "sdate"] || "last_updated"
+  );
+  const [sortDir, setSortDir] = useState(
+    (filters.dir || "desc") === "asc" ? "asc" : "desc"
+  );
+
+  /* basic */
+  const [title, setTitle] = useState(filters.title || "");
+
+  /* types / languages (checkboxes) */
+  const typeOptions = useMemo(
+    () => (Array.isArray(typesFromServer) ? typesFromServer : []),
+    [typesFromServer]
+  );
+  const [types, setTypes] = useState(() =>
+    parseCSV(filters.types || (filters.type || ""))
+  );
+  const toggleType = (t) =>
+    setTypes((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
+
+  const langOptions = useMemo(
+    () => (Array.isArray(langsFromServer) ? langsFromServer : []),
+    [langsFromServer]
+  );
+  const [languages, setLanguages] = useState(() => parseCSV(filters.languages));
+  const toggleLang = (l) =>
+    setLanguages((prev) => (prev.includes(l) ? prev.filter((x) => x !== l) : [...prev, l]));
+
+  /* genres tri-state */
+  const [genreLogic, setGenreLogic] = useState(
+    (filters.genres_logic || "and").toLowerCase() === "or" ? "or" : "and"
+  );
+  const initialInc = new Set(parseCSV(filters.genres_inc));
+  const initialExc = new Set(parseCSV(filters.genres_exc));
+  const [genreState, setGenreState] = useState(() => {
+    const m = {};
+    genres.forEach((g) => {
+      if (initialInc.has(g.slug)) m[g.slug] = "inc";
+      else if (initialExc.has(g.slug)) m[g.slug] = "exc";
+      else m[g.slug] = null;
+    });
+    return m;
+  });
+  const cycleGenre = (slug) =>
+    setGenreState((prev) => ({
+      ...prev,
+      [slug]: prev[slug] === null ? "inc" : prev[slug] === "inc" ? "exc" : null,
+    }));
+
+  /* TAGS (typeahead include/exclude + mode) */
+  const tagOptions = useMemo(
+    () => (tagsFromServer || []).map((t) => ({ value: t.slug, label: t.name })),
+    [tagsFromServer]
+  );
+  const [tagMode, setTagMode] = useState((filters.tags_logic || "or").toLowerCase());
+  const [tagsInc, setTagsInc] = useState(() => parseCSV(filters.tags_inc || ""));
+  const [tagsExc, setTagsExc] = useState(() => parseCSV(filters.tags_exc || ""));
+
+  /* GROUPS (single field with mode) */
+  const groupOptions = useMemo(
+    () =>
+      (groupsFromServer || []).map((g) => ({
+        value: g.slug || g.name,
+        label: g.name || g.slug,
+      })),
+    [groupsFromServer]
+  );
+  const [groupMode, setGroupMode] = useState("inc"); // Include | Exclude selector
+  const [groupsInc, setGroupsInc] = useState(() =>
+    parseCSV(filters.groups_inc || filters.groups_include || "")
+  );
+  const [groupsExc, setGroupsExc] = useState(() =>
+    parseCSV(filters.groups_exc || filters.groups_exclude || "")
+  );
+
+  /* Reading Lists (single field with mode) */
+  const readingOpts = useMemo(() => listToOptions(readingListOptions), [readingListOptions]);
+  const [readingMode, setReadingMode] = useState("exc"); // default Exclude
+  const [readingInc, setReadingInc] = useState(() =>
+    parseCSV(filters.reading_lists_inc || "")
+  );
+  const [readingExc, setReadingExc] = useState(() =>
+    parseCSV(filters.reading_lists_exc || "")
+  );
+
+  /* Publishers (single field with mode) */
+  const pubOOptions = useMemo(() => listToOptions(publishersOriginal), [publishersOriginal]);
+  const pubEOptions = useMemo(() => listToOptions(publishersEnglish), [publishersEnglish]);
+  const [pubOMode, setPubOMode] = useState("inc");
+  const [pubOInc, setPubOInc] = useState(() =>
+    parseCSV(filters.publisher_original_include || "")
+  );
+  const [pubOExc, setPubOExc] = useState(() =>
+    parseCSV(filters.publisher_original_exclude || "")
+  );
+  const [pubEMode, setPubEMode] = useState("inc");
+  const [pubEInc, setPubEInc] = useState(() =>
+    parseCSV(filters.publisher_english_include || "")
+  );
+  const [pubEExc, setPubEExc] = useState(() =>
+    parseCSV(filters.publisher_english_exclude || "")
+  );
+
+  /* Producers (single field with mode) */
+  const prodOOptions = useMemo(() => listToOptions(producersOriginal), [producersOriginal]);
+  const prodEOptions = useMemo(() => listToOptions(producersEnglish), [producersEnglish]);
+  const [prodOMode, setProdOMode] = useState("inc");
+  const [prodOInc, setProdOInc] = useState(() =>
+    parseCSV(filters.original_producer_include || "")
+  );
+  const [prodOExc, setProdOExc] = useState(() =>
+    parseCSV(filters.original_producer_exclude || "")
+  );
+  const [prodEMode, setProdEMode] = useState("inc");
+  const [prodEInc, setProdEInc] = useState(() =>
+    parseCSV(filters.english_producer_include || "")
+  );
+  const [prodEExc, setProdEExc] = useState(() =>
+    parseCSV(filters.english_producer_exclude || "")
+  );
+
+  /* counts / dates */
+  const [chaptersMin, setChaptersMin] = useState(filters.chapters_min || "");
+  const [reviewsMin, setReviewsMin] = useState(filters.reviews_min || "");
+  const [ratingsMin, setRatingsMin] = useState(filters.ratings_min || "");
+  const [readersMin, setReadersMin] = useState(filters.readers_min || "");
+  const [ratingMin, setRatingMin] = useState(filters.rating_min || "");
+  const [freqMax, setFreqMax] = useState(filters.release_freq_max || "");
+  const [firstMin, setFirstMin] = useState(filters.first_release_min || "");
+  const [lastMin, setLastMin] = useState(filters.last_release_min || "");
+
+  /* helpers for single-field include/exclude controls */
+  const listForMode = (mode, incArr, excArr) => (mode === "inc" ? incArr : excArr);
+  const setterForMode = (mode, setInc, setExc) => (mode === "inc" ? setInc : setExc);
+
+  /* build & submit query */
+  const submitQuery = (extra = {}, replace = true) => {
+    const incGenres = Object.entries(genreState)
+      .filter(([, v]) => v === "inc")
+      .map(([slug]) => slug);
+    const excGenres = Object.entries(genreState)
+      .filter(([, v]) => v === "exc")
+      .map(([slug]) => slug);
+
+    const query = {
+      title: title || undefined,
+      types: toCSV(types),
+      languages: toCSV(languages),
+
+      // genres & tags
+      genres_logic: genreLogic,
+      genres_inc: toCSV(incGenres),
+      genres_exc: toCSV(excGenres),
+      tags_logic: tagMode,
+      tags_inc: toCSV(tagsInc),
+      tags_exc: toCSV(tagsExc),
+
+      // groups
+      groups_inc: toCSV(groupsInc),
+      groups_exc: toCSV(groupsExc),
+
+      // reading lists
+      reading_lists_inc: toCSV(readingInc),
+      reading_lists_exc: toCSV(readingExc),
+
+      // publishers
+      publisher_original_include: toCSV(pubOInc),
+      publisher_original_exclude: toCSV(pubOExc),
+      publisher_english_include: toCSV(pubEInc),
+      publisher_english_exclude: toCSV(pubEExc),
+
+      // producers
+      original_producer_include: toCSV(prodOInc),
+      original_producer_exclude: toCSV(prodOExc),
+      english_producer_include: toCSV(prodEInc),
+      english_producer_exclude: toCSV(prodEExc),
+
+      // counts / dates
+      chapters_min: chaptersMin || undefined,
+      reviews_min: reviewsMin || undefined,
+      ratings_min: ratingsMin || undefined,
+      readers_min: readersMin || undefined,
+      rating_min: ratingMin || undefined,
+      release_freq_max: freqMax || undefined,
+      first_release_min: firstMin || undefined,
+      last_release_min: lastMin || undefined,
+
+      // sort
+      sort: sortMap[sortBy] || "sdate",
+      dir: sortDir,
+
+      page: undefined, // reset pagination
+      ...extra,
+    };
+
+    const path = typeof route === "function" ? route("series.finder") : "/series";
+    router.get(path, query, { preserveScroll: true, preserveState: true, replace });
+  };
+
+  /* auto-apply (debounced) */
+  useEffect(() => {
+    const t = setTimeout(() => submitQuery({}, true), 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    title,
+    types,
+    languages,
+    genreState,
+    genreLogic,
+    tagMode,
+    tagsInc,
+    tagsExc,
+
+    groupsInc,
+    groupsExc,
+    readingInc,
+    readingExc,
+
+    pubOInc,
+    pubOExc,
+    pubEInc,
+    pubEExc,
+    prodOInc,
+    prodOExc,
+    prodEInc,
+    prodEExc,
+
+    chaptersMin,
+    reviewsMin,
+    ratingsMin,
+    readersMin,
+    ratingMin,
+    freqMax,
+    firstMin,
+    lastMin,
+    sortBy,
+    sortDir,
+  ]);
+
+  const applyNow = () => submitQuery({}, true);
   const clearAll = () => {
-    router.get(route('series.finder'));
+    const path = typeof route === "function" ? route("series.finder") : "/series";
+    router.get(path, {}, { preserveScroll: true, replace: true });
   };
 
   return (
@@ -105,217 +510,518 @@ export default function Finder({ seriesList, filters, genres, tags, types, langu
       <Head title="Series Finder" />
 
       <div className="container my-3">
+        {/* Header */}
+        <div className="d-flex justify-content-between align-items-center mb-2">
+          <h1 className="h3 mb-0">Series Finder</h1>
+          <button
+            type="button"
+            className="btn btn-link text-danger fw-semibold"
+            onClick={toggleCollapsed}
+          >
+            ⚙ {collapsed ? "[ Show Filters ]" : "[ Hide Filters ]"}
+          </button>
+        </div>
+
         {/* FILTERS */}
-        <form onSubmit={submit} className="card mb-3">
-          <div className="card-header d-flex justify-content-between align-items-center">
-            <strong>Series Finder</strong>
-            <div className="small text-muted">Current Order: {sortables?.find(s=>s.value===sortBy)?.label || 'Last Updated'}, {sortDir === 'desc' ? 'Descending' : 'Ascending'}</div>
+        {!collapsed && (
+          <div className="card mb-3 shadow-sm">
+            <div className="card-body">
+              {/* search + sort */}
+              <div className="row g-3 align-items-end">
+                <div className="col-md-6">
+                  <label className="form-label">Series Contains</label>
+                  <input
+                    className="form-control"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Title contains…"
+                  />
+                </div>
+                <div className="col-md-4">
+                  <label className="form-label">Sort By</label>
+                  <select
+                    className="form-select"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                  >
+                    <option value="last_updated">Last Updated</option>
+                    <option value="title">Title</option>
+                    <option value="rating">Rating</option>
+                    <option value="chapters">Chapters</option>
+                    <option value="readers">Readers</option>
+                    <option value="reviews">Reviews</option>
+                    <option value="created">Created</option>
+                  </select>
+                </div>
+                <div className="col-md-2">
+                  <label className="form-label">Order</label>
+                  <select
+                    className="form-select"
+                    value={sortDir}
+                    onChange={(e) => setSortDir(e.target.value)}
+                  >
+                    <option value="desc">Descending</option>
+                    <option value="asc">Ascending</option>
+                  </select>
+                </div>
+              </div>
+
+              <hr className="my-4" />
+
+              {/* Type checkboxes */}
+              <div className="mb-3">
+                <h6 className="mb-2">Type</h6>
+                <div className="row">
+                  {typeOptions.map((t) => (
+                    <div className="col-6 col-md-4 col-lg-3" key={t}>
+                      <div className="form-check">
+                        <input
+                          className="form-check-input"
+                          type="checkbox"
+                          id={`type-${t}`}
+                          checked={types.includes(t)}
+                          onChange={() => toggleType(t)}
+                        />
+                        <label className="form-check-label" htmlFor={`type-${t}`}>
+                          {titleCase(t)}
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Language checkboxes */}
+              <div className="mb-3">
+                <h6 className="mb-2">Language</h6>
+                <div className="row">
+                  {langOptions.map((l) => (
+                    <div className="col-6 col-md-4 col-lg-3" key={l}>
+                      <div className="form-check">
+                        <input
+                          className="form-check-input"
+                          type="checkbox"
+                          id={`lang-${l}`}
+                          checked={languages.includes(l)}
+                          onChange={() => toggleLang(l)}
+                        />
+                        <label className="form-check-label" htmlFor={`lang-${l}`}>
+                          {l}
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Genres tri-state */}
+              <div className="mb-2">
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <div className="d-flex align-items-center">
+                    <h6 className="mb-0 me-2">Genre</h6>
+                    <select
+                      className="form-select form-select-sm w-auto"
+                      value={genreLogic}
+                      onChange={(e) => setGenreLogic(e.target.value)}
+                      title="AND = match ALL; OR = match ANY"
+                    >
+                      <option value="and">AND</option>
+                      <option value="or">OR</option>
+                    </select>
+                  </div>
+                  <div className="text-muted small">
+                    Click once = Include ✔ &nbsp; | &nbsp; Click twice = Exclude ⛔
+                  </div>
+                </div>
+                <div>
+                  {genres.map((g) => (
+                    <GenrePill
+                      key={g.slug}
+                      name={g.name}
+                      slug={g.slug}
+                      state={genreState[g.slug] ?? null}
+                      onCycle={cycleGenre}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <hr className="my-4" />
+
+              {/* TAGS (typeahead include/exclude) */}
+              <div className="row g-3">
+                <div className="col-md-2">
+                  <label className="form-label">Tags Mode</label>
+                  <select
+                    className="form-select"
+                    value={tagMode}
+                    onChange={(e) => setTagMode(e.target.value)}
+                  >
+                    <option value="or">OR (any)</option>
+                    <option value="and">AND (match all)</option>
+                  </select>
+                </div>
+                <div className="col-md-5">
+                  <TypeaheadMulti
+                    id="tags-inc"
+                    label="Tags Include"
+                    placeholder="Type to search tags…"
+                    options={tagOptions}
+                    selected={tagsInc}
+                    onChange={setTagsInc}
+                    freeInput={false}
+                  />
+                </div>
+                <div className="col-md-5">
+                  <TypeaheadMulti
+                    id="tags-exc"
+                    label="Tags Exclude"
+                    placeholder="Type to search tags…"
+                    options={tagOptions}
+                    selected={tagsExc}
+                    onChange={setTagsExc}
+                    freeInput={false}
+                  />
+                </div>
+              </div>
+
+              <hr className="my-4" />
+
+              {/* GROUP (single field + mode) */}
+              <div className="mb-2">
+                <div className="d-flex align-items-center mb-1">
+                  <h6 className="mb-0 me-2">Group</h6>
+                  <span className="me-1">[</span>
+                  <select
+                    className="form-select form-select-sm w-auto"
+                    value={groupMode}
+                    onChange={(e) => setGroupMode(e.target.value)}
+                  >
+                    <option value="inc">Include</option>
+                    <option value="exc">Exclude</option>
+                  </select>
+                  <span className="ms-1">]</span>
+                </div>
+                <TypeaheadMulti
+                  id="groups-one"
+                  placeholder="Type to search group database"
+                  options={groupOptions}
+                  selected={listForMode(groupMode, groupsInc, groupsExc)}
+                  onChange={setterForMode(groupMode, setGroupsInc, setGroupsExc)}
+                  freeInput
+                />
+              </div>
+
+              {/* READING LIST (single field + mode) */}
+              <div className="mb-2">
+                <div className="d-flex align-items-center mb-1">
+                  <h6 className="mb-0 me-2">Reading Lists</h6>
+                  <span className="me-1">[</span>
+                  <select
+                    className="form-select form-select-sm w-auto"
+                    value={readingMode}
+                    onChange={(e) => setReadingMode(e.target.value)}
+                  >
+                    <option value="exc">Exclude</option>
+                    <option value="inc">Include</option>
+                  </select>
+                  <span className="ms-1">]</span>
+                </div>
+                <TypeaheadMulti
+                  id="reading-one"
+                  placeholder="Select…"
+                  options={readingOpts}
+                  selected={listForMode(readingMode, readingInc, readingExc)}
+                  onChange={setterForMode(readingMode, setReadingInc, setReadingExc)}
+                  freeInput={false}
+                />
+              </div>
+
+              <hr className="my-4" />
+
+              {/* PUBLISHERS (each single field + mode) */}
+              <div className="row g-3">
+                <div className="col-md-6">
+                  <div className="d-flex align-items-center mb-1">
+                    <h6 className="mb-0 me-2">Original Publisher</h6>
+                    <span className="me-1">[</span>
+                    <select
+                      className="form-select form-select-sm w-auto"
+                      value={pubOMode}
+                      onChange={(e) => setPubOMode(e.target.value)}
+                    >
+                      <option value="inc">Include</option>
+                      <option value="exc">Exclude</option>
+                    </select>
+                    <span className="ms-1">]</span>
+                  </div>
+                  <TypeaheadMulti
+                    id="pub-o-one"
+                    placeholder="Type to search original publishers"
+                    options={pubOOptions}
+                    selected={listForMode(pubOMode, pubOInc, pubOExc)}
+                    onChange={setterForMode(pubOMode, setPubOInc, setPubOExc)}
+                  />
+                </div>
+
+                <div className="col-md-6">
+                  <div className="d-flex align-items-center mb-1">
+                    <h6 className="mb-0 me-2">English Publisher</h6>
+                    <span className="me-1">[</span>
+                    <select
+                      className="form-select form-select-sm w-auto"
+                      value={pubEMode}
+                      onChange={(e) => setPubEMode(e.target.value)}
+                    >
+                      <option value="inc">Include</option>
+                      <option value="exc">Exclude</option>
+                    </select>
+                    <span className="ms-1">]</span>
+                  </div>
+                  <TypeaheadMulti
+                    id="pub-e-one"
+                    placeholder="Type to search english publishers"
+                    options={pubEOptions}
+                    selected={listForMode(pubEMode, pubEInc, pubEExc)}
+                    onChange={setterForMode(pubEMode, setPubEInc, setPubEExc)}
+                  />
+                </div>
+              </div>
+
+              <hr className="my-4" />
+
+              {/* PRODUCERS (each single field + mode) */}
+              <div className="row g-3">
+                <div className="col-md-6">
+                  <div className="d-flex align-items-center mb-1">
+                    <h6 className="mb-0 me-2">Original Producer</h6>
+                    <span className="me-1">[</span>
+                    <select
+                      className="form-select form-select-sm w-auto"
+                      value={prodOMode}
+                      onChange={(e) => setProdOMode(e.target.value)}
+                    >
+                      <option value="inc">Include</option>
+                      <option value="exc">Exclude</option>
+                    </select>
+                    <span className="ms-1">]</span>
+                  </div>
+                  <TypeaheadMulti
+                    id="prod-o-one"
+                    placeholder="Type to search original producers"
+                    options={prodOOptions}
+                    selected={listForMode(prodOMode, prodOInc, prodOExc)}
+                    onChange={setterForMode(prodOMode, setProdOInc, setProdOExc)}
+                  />
+                </div>
+
+                <div className="col-md-6">
+                  <div className="d-flex align-items-center mb-1">
+                    <h6 className="mb-0 me-2">English Producer</h6>
+                    <span className="me-1">[</span>
+                    <select
+                      className="form-select form-select-sm w-auto"
+                      value={prodEMode}
+                      onChange={(e) => setProdEMode(e.target.value)}
+                    >
+                      <option value="inc">Include</option>
+                      <option value="exc">Exclude</option>
+                    </select>
+                    <span className="ms-1">]</span>
+                  </div>
+                  <TypeaheadMulti
+                    id="prod-e-one"
+                    placeholder="Type to search english producers"
+                    options={prodEOptions}
+                    selected={listForMode(prodEMode, prodEInc, prodEExc)}
+                    onChange={setterForMode(prodEMode, setProdEInc, setProdEExc)}
+                  />
+                </div>
+              </div>
+
+              <hr className="my-4" />
+
+              {/* Counts & Dates */}
+              <div className="row g-3">
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    Chapters <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="form-control"
+                    value={chaptersMin}
+                    onChange={(e) => setChaptersMin(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    Release Frequency <span className="text-muted">[max days]</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    className="form-control"
+                    value={freqMax}
+                    onChange={(e) => setFreqMax(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    Reviews <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="form-control"
+                    value={reviewsMin}
+                    onChange={(e) => setReviewsMin(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    Rating <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="5"
+                    step="0.1"
+                    className="form-control"
+                    value={ratingMin}
+                    onChange={(e) => setRatingMin(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    # Ratings <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="form-control"
+                    value={ratingsMin}
+                    onChange={(e) => setRatingsMin(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    Readers <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="form-control"
+                    value={readersMin}
+                    onChange={(e) => setReadersMin(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    First Release Date <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={firstMin}
+                    onChange={(e) => setFirstMin(e.target.value)}
+                  />
+                </div>
+                <div className="col-6 col-md-3">
+                  <label className="form-label">
+                    Last Release Date <span className="text-muted">[min]</span>
+                  </label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={lastMin}
+                    onChange={(e) => setLastMin(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="mt-3 d-flex justify-content-end gap-2">
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={clearAll}
+                >
+                  Clear Filters
+                </button>
+                <button type="button" className="btn btn-primary" onClick={applyNow}>
+                  Apply Filters
+                </button>
+              </div>
+            </div>
           </div>
-          <div className="card-body">
-
-            {/* row 1 — basic */}
-            <div className="row g-3">
-              <div className="col-md-6">
-                <label className="form-label">Series Contains</label>
-                <input className="form-control" value={title} onChange={e=>setTitle(e.target.value)} placeholder="Series contains..." />
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Type</label>
-                <select className="form-select" value={type} onChange={e=>setType(e.target.value)}>
-                  <option value="">All</option>
-                  {(types ?? []).map(t => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Languages <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={languageCsv} onChange={e=>setLanguageCsv(e.target.value)} placeholder="e.g. Japanese, Korean" />
-                <div className="form-text">Options: {(languages ?? []).join(', ')}</div>
-              </div>
-            </div>
-
-            <hr className="my-4" />
-
-            {/* row 2 — counts */}
-            <div className="row g-3">
-              <div className="col-6 col-md-2">
-                <label className="form-label">Chapters <span className="text-muted">[min]</span></label>
-                <input type="number" min="0" className="form-control" value={chaptersMin} onChange={e=>setChaptersMin(e.target.value)} />
-              </div>
-              <div className="col-6 col-md-2">
-                <label className="form-label">Reviews <span className="text-muted">[min]</span></label>
-                <input type="number" min="0" className="form-control" value={reviewsMin} onChange={e=>setReviewsMin(e.target.value)} />
-              </div>
-              <div className="col-6 col-md-2">
-                <label className="form-label"># Ratings <span className="text-muted">[min]</span></label>
-                <input type="number" min="0" className="form-control" value={ratingsMin} onChange={e=>setRatingsMin(e.target.value)} />
-              </div>
-              <div className="col-6 col-md-2">
-                <label className="form-label">Readers <span className="text-muted">[min]</span></label>
-                <input type="number" min="0" className="form-control" value={readersMin} onChange={e=>setReadersMin(e.target.value)} />
-              </div>
-              <div className="col-6 col-md-2">
-                <label className="form-label">Rating <span className="text-muted">[min]</span></label>
-                <input type="number" min="0" max="5" step="0.1" className="form-control" value={ratingMin} onChange={e=>setRatingMin(e.target.value)} />
-              </div>
-              <div className="col-6 col-md-2">
-                <label className="form-label">Release Freq <span className="text-muted">[max days]</span></label>
-                <input type="number" min="0" step="0.1" className="form-control" value={freqMax} onChange={e=>setFreqMax(e.target.value)} />
-              </div>
-            </div>
-
-            {/* row 3 — dates */}
-            <div className="row g-3 mt-1">
-              <div className="col-md-3">
-                <label className="form-label">First Release Date <span className="text-muted">[min]</span></label>
-                <input type="date" className="form-control" value={firstMin} onChange={e=>setFirstMin(e.target.value)} />
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Last Release Date <span className="text-muted">[min]</span></label>
-                <input type="date" className="form-control" value={lastMin} onChange={e=>setLastMin(e.target.value)} />
-              </div>
-            </div>
-
-            <hr className="my-4" />
-
-            {/* row 4 — genres/tags include/exclude with modes */}
-            <div className="row g-3">
-              <div className="col-md-6">
-                <label className="form-label">Genres Include (slugs) <span className="text-muted ms-1">[{genreMode.toUpperCase()}]</span></label>
-                <input className="form-control" value={genresInc} onChange={e=>setGenresInc(e.target.value)} placeholder={genreSlugs || 'action, fantasy, ...'} />
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Mode</label>
-                <select className="form-select" value={genreMode} onChange={e=>setGenreMode(e.target.value)}>
-                  <option value="and">AND (match all)</option>
-                  <option value="or">OR (any)</option>
-                </select>
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Genres Exclude (slugs)</label>
-                <input className="form-control" value={genresExc} onChange={e=>setGenresExc(e.target.value)} placeholder="ecchi, yaoi, ..." />
-              </div>
-            </div>
-
-            <div className="row g-3 mt-1">
-              <div className="col-md-6">
-                <label className="form-label">Tags Include (slugs) <span className="text-muted ms-1">[{tagMode.toUpperCase()}]</span></label>
-                <input className="form-control" value={tagsInc} onChange={e=>setTagsInc(e.target.value)} placeholder={tagSlugs || 'abandoned-children, ...'} />
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Mode</label>
-                <select className="form-select" value={tagMode} onChange={e=>setTagMode(e.target.value)}>
-                  <option value="or">OR (any)</option>
-                  <option value="and">AND (match all)</option>
-                </select>
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Tags Exclude (slugs)</label>
-                <input className="form-control" value={tagsExc} onChange={e=>setTagsExc(e.target.value)} placeholder="netorare, ..." />
-              </div>
-            </div>
-
-            <hr className="my-4" />
-
-            {/* row 5 — groups & publishers */}
-            <div className="row g-3">
-              <div className="col-md-6">
-                <label className="form-label">Group Include <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={groupsInc} onChange={e=>setGroupsInc(e.target.value)} placeholder="group slugs or names..." />
-              </div>
-              <div className="col-md-6">
-                <label className="form-label">Group Exclude <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={groupsExc} onChange={e=>setGroupsExc(e.target.value)} />
-              </div>
-              <div className="col-md-6">
-                <label className="form-label">Original Publisher [Include] <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={pubOInc} onChange={e=>setPubOInc(e.target.value)} />
-              </div>
-              <div className="col-md-6">
-                <label className="form-label">Original Publisher [Exclude] <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={pubOExc} onChange={e=>setPubOExc(e.target.value)} />
-              </div>
-              <div className="col-md-6">
-                <label className="form-label">English Publisher [Include] <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={pubEInc} onChange={e=>setPubEInc(e.target.value)} />
-              </div>
-              <div className="col-md-6">
-                <label className="form-label">English Publisher [Exclude] <span className="text-muted">(CSV)</span></label>
-                <input className="form-control" value={pubEExc} onChange={e=>setPubEExc(e.target.value)} />
-              </div>
-              <div className="col-12">
-                <div className="form-text">{letterHelp}</div>
-              </div>
-            </div>
-
-            <hr className="my-4" />
-
-            {/* sort & actions */}
-            <div className="row g-3 align-items-end">
-              <div className="col-md-4">
-                <label className="form-label">Sort By</label>
-                <select className="form-select" value={sortBy} onChange={e=>setSortBy(e.target.value)}>
-                  {(sortables ?? []).map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-                </select>
-              </div>
-              <div className="col-md-3">
-                <label className="form-label">Order</label>
-                <select className="form-select" value={sortDir} onChange={e=>setSortDir(e.target.value)}>
-                  <option value="desc">Descending</option>
-                  <option value="asc">Ascending</option>
-                </select>
-              </div>
-              <div className="col-md-5 text-end">
-                <button type="button" className="btn btn-outline-secondary me-2" onClick={clearAll}>Clear Filters</button>
-                <button type="submit" className="btn btn-primary">Apply Filters</button>
-              </div>
-            </div>
-          </div>
-        </form>
+        )}
 
         {/* RESULTS */}
         <div className="list-group shadow-sm">
-          {list.length === 0 && (
+          {results.length === 0 && (
             <div className="list-group-item">No series found for these filters.</div>
           )}
 
-          {list.map(s => (
+          {results.map((s) => (
             <div key={s.id} className="list-group-item">
               <div className="d-flex">
-                {/* cover */}
-                {s.image_url
-                  ? <img src={s.image_url} alt={s.title} className="rounded me-3" style={{width: 80, height: 110, objectFit:'cover'}} />
-                  : <div className="bg-light me-3 rounded" style={{width: 80, height: 110}} />
-                }
+                {s.image_url ? (
+                  <img
+                    src={s.image_url}
+                    alt={s.title}
+                    className="rounded me-3"
+                    style={{ width: 80, height: 110, objectFit: "cover" }}
+                    loading="lazy"
+                  />
+                ) : (
+                  <div
+                    className="bg-light me-3 rounded"
+                    style={{ width: 80, height: 110 }}
+                  />
+                )}
 
-                {/* body */}
                 <div className="flex-grow-1">
                   <div className="d-flex justify-content-between align-items-start">
-                    <Link href={`/series/${s.slug}`} className="h5 mb-1 text-decoration-none">{s.title}</Link>
+                    <Link
+                      href={`/series/${s.slug}`}
+                      className="h5 mb-1 text-decoration-none"
+                    >
+                      {s.title}
+                    </Link>
                     <div className="text-nowrap small text-muted">
-                      {s.chapters_max_created_at ? new Date(s.chapters_max_created_at).toLocaleDateString() : ''}
+                      {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : ""}
                     </div>
                   </div>
 
                   <div className="small text-muted mb-1">
-                    <strong className="me-2">{s.type}</strong>
+                    <strong className="me-2 text-uppercase">{s.type}</strong>
                     {s.chapters_count ? <>📄 {s.chapters_count} &nbsp;</> : null}
                     👥 {s.readers_count ?? 0} &nbsp; 📝 {s.reviews_count ?? 0}
-                    {s.reviews_avg_rating ? <> &nbsp; ⭐ {parseFloat(s.reviews_avg_rating).toFixed(1)}/5</> : null}
-                    {s.release_frequency ? <> &nbsp; ⚡ {parseFloat(s.release_frequency).toFixed(1)}d</> : null}
+                    {s.reviews_avg_rating ? (
+                      <> &nbsp; ⭐ {parseFloat(s.reviews_avg_rating).toFixed(1)}/5</>
+                    ) : null}
                   </div>
 
                   <div className="mb-2">
-                    {(s.genres ?? []).slice(0, 6).map(g => <Badge key={`g-${s.id}-${g.slug}`}>{g.name}</Badge>)}
-                    {(s.tags ?? []).slice(0, 6).map(t => <Badge key={`t-${s.id}-${t.slug}`}>{t.name}</Badge>)}
+                    {(s.genres || []).slice(0, 8).map((g) => (
+                      <span key={g.slug} className="badge bg-secondary me-1 mb-1">
+                        {g.name}
+                      </span>
+                    ))}
                   </div>
 
                   {s.description && (
-                    <div className="text-secondary" style={{
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical',
-                      overflow: 'hidden'
-                    }}>
+                    <div
+                      className="text-secondary"
+                      style={{
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }}
+                    >
                       {s.description}
                     </div>
                   )}
@@ -327,10 +1033,28 @@ export default function Finder({ seriesList, filters, genres, tags, types, langu
 
         {/* pagination */}
         {Array.isArray(links) && links.length > 0 && (
-          <nav className="mt-3 d-flex justify-content-center flex-wrap gap-2" aria-label="Pagination">
-            {links.map((l, i) => l.url
-              ? <Link key={i} href={l.url} className={`btn btn-sm ${l.active ? 'btn-primary' : 'btn-outline-secondary'}`} dangerouslySetInnerHTML={{__html: l.label}} />
-              : <span key={i} className="btn btn-sm btn-outline-secondary disabled" dangerouslySetInnerHTML={{__html: l.label}} />
+          <nav
+            className="mt-3 d-flex justify-content-center flex-wrap gap-2"
+            aria-label="Pagination"
+          >
+            {links.map((l, i) =>
+              l.url ? (
+                <Link
+                  key={i}
+                  href={l.url}
+                  className={`btn btn-sm ${
+                    l.active ? "btn-primary" : "btn-outline-secondary"
+                  }`}
+                  dangerouslySetInnerHTML={{ __html: l.label }}
+                  preserveScroll
+                />
+              ) : (
+                <span
+                  key={i}
+                  className="btn btn-sm btn-outline-secondary disabled"
+                  dangerouslySetInnerHTML={{ __html: l.label }}
+                />
+              )
             )}
           </nav>
         )}

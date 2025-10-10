@@ -4,8 +4,10 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Log;
 use Laravel\Scout\Searchable;
 
 /**
@@ -98,6 +100,8 @@ class Series extends Model
         });
 
         static::saving(function ($series) {
+            // Auto-import remote images to local storage
+            $series->importImageIfExternal();
             // Generate slug from title if not set
             if (empty($series->slug) && !empty($series->title)) {
                 $series->slug = \Illuminate\Support\Str::slug($series->title);
@@ -150,28 +154,27 @@ class Series extends Model
      * This helper returns null when no image is set.  Use this in your
      * templates via `$series->image_url` or include it in API responses.
      */
-    public function getImageUrlAttribute(): ?string
+    protected $appends = ['image_url'];
+
+    public function getImageUrlAttribute()
     {
-        // No image recorded
-        if (!$this->image) return null;
-        // Already a full URL? (http/https)
-        if (preg_match('#^https?://#i', $this->image)) {
-            return $this->image;
+        $img = $this->image;
+        if (!$img) return null;
+
+        // External URL already? just return it.
+        if (preg_match('~^https?://~i', $img)) {
+            return $img;
         }
-        // Legacy entry starting with '/storage/' – ensure it begins with asset() to support base URL
-        if (Str::startsWith($this->image, '/storage/')) {
-            return asset(ltrim($this->image, '/'));
+
+        // If legacy values were saved like "/storage/series/xyz.jpg", normalize:
+        $img = ltrim($img, '/');
+        if (str_starts_with($img, 'storage/')) {
+            $img = substr($img, strlen('storage/'));
         }
-        // For any non‑external path, generate a URL via the public disk.
-        // Some static analyzers type Storage::disk() as a Filesystem contract without url(),
-        // so we cast via a docblock to FilesystemAdapter and provide a fallback.
-        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
-        $disk = Storage::disk('public');
-        if (method_exists($disk, 'url')) {
-            return $disk->url($this->image);
-        }
-        // Fallback: build URL pointing to the storage symlink
-        return asset('storage/' . ltrim($this->image, '/'));
+
+        // Now $img should be e.g. "series/xyz.jpg"
+        // Build a public URL without relying on the Storage url helper to satisfy static analysis.
+        return rtrim(config('app.url'), '/') . '/storage/' . ltrim($img, '/');  // -> APP_URL + /storage/series/xyz.jpg
     }
 
     /**
@@ -230,5 +233,60 @@ class Series extends Model
             'release_frequency'=> optional($metrics)->release_frequency !== null ? (float)$metrics->release_frequency : null,
             'approved' => (bool)$this->approved,
         ];
+    }
+
+    /**
+     * If $this->image is an external URL, download it to the public disk and
+     * replace the attribute with a relative local path: series/<hash>.<ext>.
+     * Returns the stored relative path on success or null on failure.
+     */
+    public function importImageIfExternal(): ?string
+    {
+        $url = (string) $this->image;
+        if ($url === '' || !preg_match('#^https?://#i', $url)) {
+            return null; // already local or empty
+        }
+
+        try {
+            $resp = Http::withHeaders([
+                        'User-Agent' => 'OtakuUpdatesBot/1.0 (+https://www.otakuupdates.com)'
+                    ])
+                    ->timeout(15)
+                    ->retry(2, 500)
+                    ->get($url);
+
+            if (!$resp->ok()) return null;
+
+            $bytes = $resp->body();
+            // sanity: confirm payload is an image
+            if (@getimagesizefromstring($bytes) === false) return null;
+
+            // decide extension from header or URL
+            $mime = strtolower($resp->header('content-type', ''));
+            $ext = match (true) {
+                str_contains($mime, 'image/png')   => 'png',
+                str_contains($mime, 'image/webp')  => 'webp',
+                str_contains($mime, 'image/gif')   => 'gif',
+                str_contains($mime, 'image/jpeg')  => 'jpg',
+                str_contains($mime, 'image/jpg')   => 'jpg',
+                default => (preg_match('/\.(jpe?g|png|webp|gif)(?:\?|#|$)/i', parse_url($url, PHP_URL_PATH) ?? '', $m)
+                            ? strtolower($m[1])
+                            : 'jpg'),
+            };
+
+            // hash-based filename avoids duplicates
+            $hash = sha1($bytes);
+            $path = "series/{$hash}.{$ext}";
+
+            if (!Storage::disk('public')->exists($path)) {
+                Storage::disk('public')->put($path, $bytes);
+            }
+
+            $this->image = $path; // store relative path
+            return $path;
+        } catch (\Throwable $e) {
+            Log::warning('Series image import failed', ['url' => $url, 'err' => $e->getMessage()]);
+            return null;
+        }
     }
 }
