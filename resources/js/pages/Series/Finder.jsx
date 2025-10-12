@@ -32,6 +32,14 @@ const loadCollapsed = () => {
 const listToOptions = (list) =>
   Array.from(new Set(list || [])).map((x) => ({ value: x, label: x }));
 
+const slugify = (s) =>
+  (s || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-");
+
 /* ===================== Tri-state Genre pill ===================== */
 /** state: "inc" | "exc" | null (✔ include / ⛔ exclude / neutral) */
 function GenrePill({ name, slug, state, onCycle }) {
@@ -60,6 +68,105 @@ function GenrePill({ name, slug, state, onCycle }) {
   );
 }
 
+/* ===================== SearchSelect (label-only UI; multi, CSV-like) ===================== */
+/**
+ * Props:
+ *  - id, label, placeholder
+ *  - options: [{ value: 'slug', label: 'Pretty Name' }]
+ *  - selected: array of slugs
+ *  - onChange: (newArrayOfSlugs) => void
+ *
+ * UI shows only labels. Internally stores/returns slugs.
+ * Users may type labels separated by comma. Unknown labels get slugified fallback.
+ */
+function SearchSelect({ id, label, placeholder, options, selected, onChange }) {
+  const nameToSlug = useMemo(() => {
+    const m = new Map();
+    (options || []).forEach((o) => m.set(o.label.toLowerCase(), o.value));
+    return m;
+  }, [options]);
+
+  const slugToName = useMemo(() => {
+    const m = new Map();
+    (options || []).forEach((o) => m.set(o.value, o.label));
+    return m;
+  }, [options]);
+
+  // pretty text in the input
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const labels = (selected || []).map((s) => slugToName.get(s) || s);
+    setText(labels.join(", "));
+  }, [selected, slugToName]);
+
+  const commit = () => {
+    const parts = text
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const slugs = parts.map((p) => nameToSlug.get(p.toLowerCase()) || slugify(p));
+    const unique = Array.from(new Set(slugs));
+    onChange(unique);
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+      e.currentTarget.blur();
+    }
+  };
+
+  const listId = `${id}-list`;
+  return (
+    <div className="mb-2">
+      {label && (
+        <label className="form-label" htmlFor={id}>
+          {label}
+        </label>
+      )}
+      <input
+        list={listId}
+        id={id}
+        className="form-control"
+        placeholder={placeholder}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={onKeyDown}
+        autoComplete="off"
+      />
+      <datalist id={listId}>
+        {(options || []).map((o) => (
+          // label-only display — no slug duplication in the UI
+          <option key={o.value} value={o.label} />
+        ))}
+      </datalist>
+
+      {/* tokens */}
+      <div className="mt-2">
+        {(selected || []).map((val) => (
+          <span
+            key={val}
+            className="badge rounded-pill text-bg-light me-2 mb-2"
+            title={val}
+          >
+            {slugToName.get(val) || val}{" "}
+            <button
+              type="button"
+              className="btn btn-sm btn-link p-0 ms-1 align-baseline"
+              onClick={() => onChange(selected.filter((v) => v !== val))}
+              aria-label={`Remove ${slugToName.get(val) || val}`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* ===================== Typeahead + tokens (pure React) ===================== */
 /**
  * props:
@@ -67,6 +174,7 @@ function GenrePill({ name, slug, state, onCycle }) {
  *  - options: [{ value, label }]
  *  - selected: [value]; onChange(newSelected)
  *  - freeInput: allow adding non-suggested text by Enter (default true)
+ *  - showValue: whether to show the slug in the dropdown (default: false)
  */
 function TypeaheadMulti({
   id,
@@ -76,6 +184,7 @@ function TypeaheadMulti({
   selected,
   onChange,
   freeInput = true,
+  showValue = false,
 }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
@@ -189,7 +298,9 @@ function TypeaheadMulti({
                 onClick={() => add(o.value)}
               >
                 <span>{o.label}</span>
-                <small className="text-muted">{o.value}</small>
+                {showValue ? (
+                  <small className="text-muted">{o.value}</small>
+                ) : null}
               </button>
             ))}
           </div>
@@ -308,7 +419,7 @@ export default function Finder() {
       [slug]: prev[slug] === null ? "inc" : prev[slug] === "inc" ? "exc" : null,
     }));
 
-  /* TAGS (typeahead include/exclude + mode) */
+  /* TAGS (typeahead include/exclude + mode) — hide slug in dropdown */
   const tagOptions = useMemo(
     () => (tagsFromServer || []).map((t) => ({ value: t.slug, label: t.name })),
     [tagsFromServer]
@@ -317,7 +428,7 @@ export default function Finder() {
   const [tagsInc, setTagsInc] = useState(() => parseCSV(filters.tags_inc || ""));
   const [tagsExc, setTagsExc] = useState(() => parseCSV(filters.tags_exc || ""));
 
-  /* GROUPS (single field with mode) */
+  /* GROUPS (SearchSelect single field + mode) */
   const groupOptions = useMemo(
     () =>
       (groupsFromServer || []).map((g) => ({
@@ -334,7 +445,7 @@ export default function Finder() {
     parseCSV(filters.groups_exc || filters.groups_exclude || "")
   );
 
-  /* Reading Lists (single field with mode) */
+  /* Reading Lists (SearchSelect single field + mode) */
   const readingOpts = useMemo(() => listToOptions(readingListOptions), [readingListOptions]);
   const [readingMode, setReadingMode] = useState("exc"); // default Exclude
   const [readingInc, setReadingInc] = useState(() =>
@@ -344,9 +455,15 @@ export default function Finder() {
     parseCSV(filters.reading_lists_exc || "")
   );
 
-  /* Publishers (single field with mode) */
-  const pubOOptions = useMemo(() => listToOptions(publishersOriginal), [publishersOriginal]);
-  const pubEOptions = useMemo(() => listToOptions(publishersEnglish), [publishersEnglish]);
+  /* Publishers (SearchSelect single field + mode) */
+  const pubOOptions = useMemo(
+    () => (publishersOriginal || []).map((n) => ({ value: slugify(n), label: n })),
+    [publishersOriginal]
+  );
+  const pubEOptions = useMemo(
+    () => (publishersEnglish || []).map((n) => ({ value: slugify(n), label: n })),
+    [publishersEnglish]
+  );
   const [pubOMode, setPubOMode] = useState("inc");
   const [pubOInc, setPubOInc] = useState(() =>
     parseCSV(filters.publisher_original_include || "")
@@ -362,9 +479,15 @@ export default function Finder() {
     parseCSV(filters.publisher_english_exclude || "")
   );
 
-  /* Producers (single field with mode) */
-  const prodOOptions = useMemo(() => listToOptions(producersOriginal), [producersOriginal]);
-  const prodEOptions = useMemo(() => listToOptions(producersEnglish), [producersEnglish]);
+  /* Producers (SearchSelect single field + mode) */
+  const prodOOptions = useMemo(
+    () => (producersOriginal || []).map((n) => ({ value: slugify(n), label: n })),
+    [producersOriginal]
+  );
+  const prodEOptions = useMemo(
+    () => (producersEnglish || []).map((n) => ({ value: slugify(n), label: n })),
+    [producersEnglish]
+  );
   const [prodOMode, setProdOMode] = useState("inc");
   const [prodOInc, setProdOInc] = useState(() =>
     parseCSV(filters.original_producer_include || "")
@@ -648,7 +771,7 @@ export default function Finder() {
 
               <hr className="my-4" />
 
-              {/* TAGS (typeahead include/exclude) */}
+              {/* TAGS (typeahead include/exclude) — showValue=false */}
               <div className="row g-3">
                 <div className="col-md-2">
                   <label className="form-label">Tags Mode</label>
@@ -670,6 +793,7 @@ export default function Finder() {
                     selected={tagsInc}
                     onChange={setTagsInc}
                     freeInput={false}
+                    showValue={false}
                   />
                 </div>
                 <div className="col-md-5">
@@ -681,13 +805,14 @@ export default function Finder() {
                     selected={tagsExc}
                     onChange={setTagsExc}
                     freeInput={false}
+                    showValue={false}
                   />
                 </div>
               </div>
 
               <hr className="my-4" />
 
-              {/* GROUP (single field + mode) */}
+              {/* GROUP (SearchSelect single field + mode) */}
               <div className="mb-2">
                 <div className="d-flex align-items-center mb-1">
                   <h6 className="mb-0 me-2">Group</h6>
@@ -702,17 +827,16 @@ export default function Finder() {
                   </select>
                   <span className="ms-1">]</span>
                 </div>
-                <TypeaheadMulti
-                  id="groups-one"
+                <SearchSelect
+                  id="group-one"
                   placeholder="Type to search group database"
                   options={groupOptions}
                   selected={listForMode(groupMode, groupsInc, groupsExc)}
                   onChange={setterForMode(groupMode, setGroupsInc, setGroupsExc)}
-                  freeInput
                 />
               </div>
 
-              {/* READING LIST (single field + mode) */}
+              {/* READING LIST (SearchSelect single field + mode) */}
               <div className="mb-2">
                 <div className="d-flex align-items-center mb-1">
                   <h6 className="mb-0 me-2">Reading Lists</h6>
@@ -727,19 +851,18 @@ export default function Finder() {
                   </select>
                   <span className="ms-1">]</span>
                 </div>
-                <TypeaheadMulti
+                <SearchSelect
                   id="reading-one"
                   placeholder="Select…"
                   options={readingOpts}
                   selected={listForMode(readingMode, readingInc, readingExc)}
                   onChange={setterForMode(readingMode, setReadingInc, setReadingExc)}
-                  freeInput={false}
                 />
               </div>
 
               <hr className="my-4" />
 
-              {/* PUBLISHERS (each single field + mode) */}
+              {/* PUBLISHERS (SearchSelect each single field + mode) */}
               <div className="row g-3">
                 <div className="col-md-6">
                   <div className="d-flex align-items-center mb-1">
@@ -755,7 +878,7 @@ export default function Finder() {
                     </select>
                     <span className="ms-1">]</span>
                   </div>
-                  <TypeaheadMulti
+                  <SearchSelect
                     id="pub-o-one"
                     placeholder="Type to search original publishers"
                     options={pubOOptions}
@@ -778,7 +901,7 @@ export default function Finder() {
                     </select>
                     <span className="ms-1">]</span>
                   </div>
-                  <TypeaheadMulti
+                  <SearchSelect
                     id="pub-e-one"
                     placeholder="Type to search english publishers"
                     options={pubEOptions}
@@ -790,7 +913,7 @@ export default function Finder() {
 
               <hr className="my-4" />
 
-              {/* PRODUCERS (each single field + mode) */}
+              {/* PRODUCERS (SearchSelect each single field + mode) */}
               <div className="row g-3">
                 <div className="col-md-6">
                   <div className="d-flex align-items-center mb-1">
@@ -806,7 +929,7 @@ export default function Finder() {
                     </select>
                     <span className="ms-1">]</span>
                   </div>
-                  <TypeaheadMulti
+                  <SearchSelect
                     id="prod-o-one"
                     placeholder="Type to search original producers"
                     options={prodOOptions}
@@ -829,7 +952,7 @@ export default function Finder() {
                     </select>
                     <span className="ms-1">]</span>
                   </div>
-                  <TypeaheadMulti
+                  <SearchSelect
                     id="prod-e-one"
                     placeholder="Type to search english producers"
                     options={prodEOptions}

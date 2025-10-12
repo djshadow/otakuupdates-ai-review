@@ -9,6 +9,10 @@ use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Laravel\Scout\Searchable;
+use App\Models\OriginalPublisher;
+use App\Models\EnglishPublisher;
+use App\Models\OriginalProducer;
+use App\Models\EnglishProducer;
 
 /**
  * The Series model represents any serialized work on the platform (e.g. novels,
@@ -54,10 +58,8 @@ class Series extends Model
         'status_in_coo',
         'licensed',
         'completely_translated',
-        'original_publisher',
-        'english_publisher',
-        'original_producer',
-        'english_producer',
+        'original_publisher_id',
+        'english_publisher_id',
     ];
 
     /**
@@ -87,6 +89,27 @@ class Series extends Model
             ->withPivot('status')->withTimestamps();
     }
     public function groups()   { return $this->belongsToMany(Group::class, 'group_series'); }
+
+    /** Publishers (one-to-many via FK) */
+    public function originalPublisher()
+    {
+        return $this->belongsTo(OriginalPublisher::class, 'original_publisher_id');
+    }
+    public function englishPublisher()
+    {
+        return $this->belongsTo(EnglishPublisher::class, 'english_publisher_id');
+    }
+
+    /** Producers (many-to-many via pivots) */
+    public function originalProducers()
+    {
+        return $this->belongsToMany(OriginalProducer::class, 'original_producer_series');
+    }
+    public function englishProducers()
+    {
+        return $this->belongsToMany(EnglishProducer::class, 'english_producer_series');
+    }
+
 
     /**
      * Boot hooks allow us to normalize certain attributes before persisting.

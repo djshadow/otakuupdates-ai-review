@@ -7,7 +7,8 @@
         "dev": "vite",
         "format": "prettier --write resources/",
         "format:check": "prettier --check resources/",
-        "lint": "eslint . --fix"
+        "lint": "eslint . --fix",
+        "nu:harvest": "node scripts/nu_tags_harvest.mjs storage/app/nu_tags.json"
     },
     "devDependencies": {
         "@eslint/js": "^9.19.0",
@@ -21,6 +22,7 @@
         "eslint-config-prettier": "^10.0.1",
         "eslint-plugin-react": "^7.37.3",
         "eslint-plugin-react-hooks": "^5.1.0",
+        "playwright": "^1.56.0",
         "postcss": "^8.4.31",
         "prettier": "^3.4.2",
         "prettier-plugin-organize-imports": "^4.1.0",

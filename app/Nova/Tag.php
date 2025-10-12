@@ -3,6 +3,7 @@
 namespace App\Nova;
 
 use Laravel\Nova\Fields\ID;
+use Laravel\Nova\Fields\Boolean;
 use Laravel\Nova\Fields\Text;
 use Laravel\Nova\Fields\Textarea;
 use Laravel\Nova\Http\Requests\NovaRequest;
@@ -27,11 +28,15 @@ class Tag extends Resource
             Text::make('Slug')
                 ->sortable()
                 ->rules('required', 'max:255')
-                ->hideWhenCreating(), // Optionally hide slug so it's auto-generated
+                ->hideWhenCreating() // Optionally hide slug so it's auto-generated
+                ->help('Leave blank to auto-generate from name.'),
 
             Textarea::make('Description')
                 ->alwaysShow()
                 ->rules('nullable'),
+            Boolean::make('Custom', 'is_custom')
+            ->withMeta(['value' => true])     // default checked when creating
+            ->help('Custom tags are kept during NU sync purges.'),
         ];
     }
 }

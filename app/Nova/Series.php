@@ -109,10 +109,24 @@ class Series extends Resource
                 ->trueValue(1)->falseValue(0)
                 ->hideFromIndex(),
 
-            Text::make('Original Publisher')->nullable()->hideFromIndex(),
-            Text::make('English Publisher')->nullable()->hideFromIndex(),
-            Text::make('Original Producer')->nullable()->hideFromIndex(),
-            Text::make('English Producer')->nullable()->hideFromIndex(),
+            // Replace text fields with relationship selectors:
+            BelongsTo::make('Original Publisher', 'originalPublisher', \App\Nova\OriginalPublisher::class)
+                ->nullable()
+                ->searchable()
+                ->help('Select the original publisher (in original language) for this series'),
+
+            BelongsTo::make('English Publisher', 'englishPublisher', \App\Nova\EnglishPublisher::class)
+                ->nullable()
+                ->searchable()
+                ->help('Select the English publisher/licensor for this series'),
+
+            BelongsToMany::make('Original Producers', 'originalProducers', \App\Nova\OriginalProducer::class)
+                ->searchable()
+                ->help('Attach one or more original production companies/studios for this series'),
+
+            BelongsToMany::make('English Producers', 'englishProducers', \App\Nova\EnglishProducer::class)
+                ->searchable()
+                ->help('Attach one or more English producers/licensors for this series'),
 
             // Clickable link without URL::clickable()
             Text::make('Source URL', 'source_url')

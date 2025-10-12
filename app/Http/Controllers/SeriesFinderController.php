@@ -5,8 +5,12 @@ namespace App\Http\Controllers;
 use App\Models\Series;
 use App\Models\Genre;
 use App\Models\Tag;
+use App\Models\OriginalPublisher;
+use App\Models\EnglishPublisher;
+use App\Models\OriginalProducer;
+use App\Models\EnglishProducer;
+use App\Models\Group;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class SeriesFinderController extends Controller
@@ -14,16 +18,14 @@ class SeriesFinderController extends Controller
     public function index(Request $request)
     {
         // ---------- read & normalize inputs ----------
-        // ---------- accept NU-style short params ----------
-        $sf = $request->query('sf'); // not used, just carried through
+        $sf = $request->query('sf'); // carry-through
 
-        // Short key for series type = 'st' (primary). Also accept 'type' and legacy 'nt' for compatibility.
+        // short key for series type
         $rawType = $request->query('st', $request->query('type', $request->query('nt', '')));
 
         // NU-like sort keys
         $nuSort  = strtolower((string) $request->query('sort', ''));   // sdate|title|rate|ch|readers|reviews|cdate
         $nuOrder = strtolower((string) $request->query('order', ''));  // asc|desc
-
         $sortMap = [
             'sdate'   => 'last_updated',
             'title'   => 'title',
@@ -33,25 +35,29 @@ class SeriesFinderController extends Controller
             'reviews' => 'reviews',
             'cdate'   => 'created',
         ];
-
         $sortBy  = $sortMap[$nuSort] ?? (string) $request->query('sort_by', 'last_updated');
         $sortDir = in_array($nuOrder, ['asc','desc'], true)
             ? $nuOrder
             : (strtolower((string) $request->query('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc');
 
-        // ---------- read & normalize the rest (long keys still supported) ----------
+        // long keys still supported
         $title        = trim((string) ($request->query('title') ?? $request->query('contains') ?? ''));
-        $type         = (string) $rawType; // we keep your normalizeType() in the model via scopeFilterByType()
+        $type         = (string) $rawType;
+
         $languages    = $this->csvToArray($request->query('languages', ''));
+
         $groupsInc    = $this->csvToArray($request->query('groups_include', ''));
         $groupsExc    = $this->csvToArray($request->query('groups_exclude', ''));
+
         $pubOrigInc   = $this->csvToArray($request->query('publisher_original_include', ''));
         $pubOrigExc   = $this->csvToArray($request->query('publisher_original_exclude', ''));
         $pubEngInc    = $this->csvToArray($request->query('publisher_english_include', ''));
         $pubEngExc    = $this->csvToArray($request->query('publisher_english_exclude', ''));
+
         $genresInc    = $this->csvToArray($request->query('genres_include', ''));
         $genresExc    = $this->csvToArray($request->query('genres_exclude', ''));
         $genreMode    = strtolower((string) $request->query('genre_mode', 'and')) === 'or' ? 'or' : 'and';
+
         $tagsInc      = $this->csvToArray($request->query('tags_include', ''));
         $tagsExc      = $this->csvToArray($request->query('tags_exclude', ''));
         $tagMode      = strtolower((string) $request->query('tag_mode', 'or')) === 'and' ? 'and' : 'or';
@@ -70,15 +76,19 @@ class SeriesFinderController extends Controller
         $q = Series::query()
             ->where('approved', true)
             ->filterByType($type)
-            ->select('id','title','slug','type','image','description','language','original_publisher','english_publisher')
-            ->with(['genres:genres.id,name,slug','tags:tags.id,name,slug'])
+            ->select('id','title','slug','type','image','description','language')
+            ->with([
+                'genres:genres.id,name,slug',
+                'tags:tags.id,name,slug',
+                'originalPublisher:id,name,slug',
+                'englishPublisher:id,name,slug',
+            ])
             ->withCount(['chapters','readers','reviews'])
             ->withAvg('reviews','rating')
-            ->withMin('chapters','created_at') // chapters_min_created_at
-            ->withMax('chapters','created_at'); // chapters_max_created_at
+            ->withMin('chapters','created_at') // -> chapters_min_created_at
+            ->withMax('chapters','created_at'); // -> chapters_max_created_at
 
         // ---------- calculated fields (release frequency) ----------
-        // avg days between releases ~ DATEDIFF(max,min)/(count-1)
         $releaseRaw = <<<SQL
         CASE
             WHEN (
@@ -88,14 +98,13 @@ class SeriesFinderController extends Controller
             ) <= 1 THEN NULL
             ELSE
                 DATEDIFF(
-                (SELECT MAX(c.created_at) FROM chapters c WHERE c.series_id = series.id),
-                (SELECT MIN(c2.created_at) FROM chapters c2 WHERE c2.series_id = series.id)
+                    (SELECT MAX(c.created_at) FROM chapters c WHERE c.series_id = series.id),
+                    (SELECT MIN(c2.created_at) FROM chapters c2 WHERE c2.series_id = series.id)
                 ) / NULLIF(
-                (SELECT COUNT(*) FROM chapters c3 WHERE c3.series_id = series.id) - 1, 0
+                    (SELECT COUNT(*) FROM chapters c3 WHERE c3.series_id = series.id) - 1, 0
                 )
         END
         SQL;
-
         $q->selectRaw("$releaseRaw AS release_frequency");
 
         // ---------- simple text / contains ----------
@@ -112,26 +121,29 @@ class SeriesFinderController extends Controller
             });
         }
 
-        // ---------- publishers ----------
-        if ($pubOrigInc) {
-            $q->where(function ($w) use ($pubOrigInc) {
-                foreach ($pubOrigInc as $v) $w->orWhere('original_publisher', 'like', "%{$v}%");
+        // ---------- publishers (use relationships; legacy columns removed) ----------
+        // helper to build name/slug match in relation scope
+        $relMatch = function ($w, array $vals) {
+            $w->where(function ($x) use ($vals) {
+                // exact slug OR partial name
+                $x->whereIn('slug', $vals);
+                foreach ($vals as $v) {
+                    $x->orWhere('name', 'like', "%{$v}%");
+                }
             });
+        };
+
+        if ($pubOrigInc) {
+            $q->whereHas('originalPublisher', fn($w) => $relMatch($w, $pubOrigInc));
         }
         if ($pubOrigExc) {
-            $q->where(function ($w) use ($pubOrigExc) {
-                foreach ($pubOrigExc as $v) $w->where('original_publisher', 'not like', "%{$v}%");
-            });
+            $q->whereDoesntHave('originalPublisher', fn($w) => $relMatch($w, $pubOrigExc));
         }
         if ($pubEngInc) {
-            $q->where(function ($w) use ($pubEngInc) {
-                foreach ($pubEngInc as $v) $w->orWhere('english_publisher', 'like', "%{$v}%");
-            });
+            $q->whereHas('englishPublisher', fn($w) => $relMatch($w, $pubEngInc));
         }
         if ($pubEngExc) {
-            $q->where(function ($w) use ($pubEngExc) {
-                foreach ($pubEngExc as $v) $w->where('english_publisher', 'not like', "%{$v}%");
-            });
+            $q->whereDoesntHave('englishPublisher', fn($w) => $relMatch($w, $pubEngExc));
         }
 
         // ---------- groups (scanlator/producer) ----------
@@ -139,7 +151,8 @@ class SeriesFinderController extends Controller
             $q->whereHas('groups', function ($w) use ($groupsInc) {
                 $w->where(function ($x) use ($groupsInc) {
                     foreach ($groupsInc as $g) {
-                        $x->orWhere('groups.slug', $g)->orWhere('groups.name', 'like', "%{$g}%");
+                        $x->orWhere('groups.slug', $g)
+                          ->orWhere('groups.name', 'like', "%{$g}%");
                     }
                 });
             });
@@ -148,7 +161,8 @@ class SeriesFinderController extends Controller
             $q->whereDoesntHave('groups', function ($w) use ($groupsExc) {
                 $w->where(function ($x) use ($groupsExc) {
                     foreach ($groupsExc as $g) {
-                        $x->orWhere('groups.slug', $g)->orWhere('groups.name', 'like', "%{$g}%");
+                        $x->orWhere('groups.slug', $g)
+                          ->orWhere('groups.name', 'like', "%{$g}%");
                     }
                 });
             });
@@ -190,7 +204,6 @@ class SeriesFinderController extends Controller
             $q->having('reviews_count', '>=', $reviewsMin);
         }
         if ($ratingsMin !== null) {
-            // number of ratings = reviews with rating not null
             $q->withCount(['reviews as ratings_count' => fn($r) => $r->whereNotNull('rating')]);
             $q->having('ratings_count', '>=', $ratingsMin);
         }
@@ -239,15 +252,18 @@ class SeriesFinderController extends Controller
         $seriesList = $q->paginate(30)->withQueryString();
         $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
-        // static language options (matches your screenshots)
-        $languageOptions = ['Chinese','Japanese','Korean','Indonesian','Filipino','Khmer','Thai','Vietnamese','Malaysian'];
+        // option lists for typeaheads
+        $languageOptions   = ['Chinese','Japanese','Korean','Indonesian','Filipino','Khmer','Thai','Vietnamese','Malaysian'];
+        $groupOptions      = Group::orderBy('name')->get(['id','name','slug']);
+        $publishersOriginal = OriginalPublisher::orderBy('name')->pluck('name')->all();
+        $publishersEnglish  = EnglishPublisher::orderBy('name')->pluck('name')->all();
+        $producersOriginal  = OriginalProducer::orderBy('name')->pluck('name')->all();
+        $producersEnglish   = EnglishProducer::orderBy('name')->pluck('name')->all();
 
         return Inertia::render('Series/Finder', [
             'seriesList' => $seriesList,
             'filters' => $request->only([
-                // short keys to persist in pagination
                 'sf','st','sort','order',
-                // long keys still supported
                 'title','contains','type','languages','groups_include','groups_exclude',
                 'publisher_original_include','publisher_original_exclude',
                 'publisher_english_include','publisher_english_exclude',
@@ -261,6 +277,12 @@ class SeriesFinderController extends Controller
             'genres'     => Genre::orderBy('name')->get(['id','name','slug']),
             'tags'       => Tag::orderBy('name')->get(['id','name','slug']),
             'languages'  => $languageOptions,
+            'groups'             => $groupOptions,
+            'publishersOriginal' => $publishersOriginal,
+            'publishersEnglish'  => $publishersEnglish,
+            'producersOriginal'  => $producersOriginal,
+            'producersEnglish'   => $producersEnglish,
+            'readingListOptions' => ['Reading','Completed','Dropped','Plan to Read'],
             'sortables'  => [
                 ['value'=>'last_updated','label'=>'Last Updated'],
                 ['value'=>'readers','label'=>'Readers'],
