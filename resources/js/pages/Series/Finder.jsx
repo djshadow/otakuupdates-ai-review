@@ -32,6 +32,127 @@ const loadCollapsed = () => {
 const listToOptions = (list) =>
   Array.from(new Set(list || [])).map((x) => ({ value: x, label: x }));
 
+/* ===================== NU-style anchored help popover (no overlay) ===================== */
+/** Renders an “i” button; on click shows a popover above it with a small arrow.
+ *  Closes on: OK button, Esc, or any click outside the wrapper. */
+function InfoButton({ title, children }) {
+  const [open, setOpen] = useState(false);
+  const wrapperRef = useRef(null);
+
+  // outside click -> close
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (!open) return;
+      if (!wrapperRef.current) return;
+      if (!wrapperRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("touchstart", onDocClick, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("touchstart", onDocClick);
+    };
+  }, [open]);
+
+  // ESC -> close
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <span ref={wrapperRef} className="position-relative d-inline-block align-middle">
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-secondary rounded-circle ms-2 p-0"
+        style={{ width: 22, height: 22, lineHeight: "20px", fontWeight: 700 }}
+        onClick={() => setOpen((v) => !v)}
+        aria-label={`${title} help`}
+        title="Help"
+      >
+        i
+      </button>
+
+      {open && (
+        <div
+          className="position-absolute"
+          style={{
+            bottom: "calc(100% + 10px)", // sit above the button
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 2000,
+          }}
+          onClick={(e) => e.stopPropagation()} // keep inner clicks from bubbling up
+        >
+          {/* Popover box */}
+          <div
+            className="bg-white"
+            style={{
+              border: "1px solid #dee2e6",
+              borderRadius: 8,
+              boxShadow: "0 0.5rem 1rem rgba(0,0,0,.15)",
+              maxWidth: 520,          // similar to NU
+              minWidth: 280,
+            }}
+          >
+            <div
+              className="px-3 py-2"
+              style={{
+                borderBottom: "1px solid #dee2e6",
+                fontSize: "1.1rem",
+                fontWeight: 600,
+              }}
+            >
+              {title}
+            </div>
+            <div className="px-3 py-3">
+              <div className="text-secondary">{children}</div>
+              <div className="text-end mt-3">
+                <button className="btn btn-primary btn-sm" onClick={() => setOpen(false)}>
+                  OK
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Arrow (double triangle for border + fill), anchored bottom-center of popover */}
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              top: "100%",
+              left: "50%",
+              transform: "translateX(-50%)",
+              width: 0,
+              height: 0,
+              borderLeft: "9px solid transparent",
+              borderRight: "9px solid transparent",
+              borderTop: "9px solid #dee2e6", // border color
+            }}
+          />
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              top: "calc(100% - 1px)",
+              left: "50%",
+              transform: "translateX(-50%)",
+              width: 0,
+              height: 0,
+              borderLeft: "8px solid transparent",
+              borderRight: "8px solid transparent",
+              borderTop: "8px solid #fff", // popover bg
+            }}
+          />
+        </div>
+      )}
+    </span>
+  );
+}
+
 /* ===================== Tri-state Genre pill ===================== */
 /** state: "inc" | "exc" | null (✔ include / ⛔ exclude / neutral) */
 function GenrePill({ name, slug, state, onCycle }) {
@@ -46,14 +167,14 @@ function GenrePill({ name, slug, state, onCycle }) {
   } else {
     cls += "btn-outline-secondary";
   }
-  const title =
+  const tip =
     state === "inc"
       ? "Included (click to exclude)"
       : state === "exc"
       ? "Excluded (click to clear)"
       : "Not selected (click to include)";
   return (
-    <button type="button" className={cls} onClick={() => onCycle(slug)} title={title}>
+    <button type="button" className={cls} onClick={() => onCycle(slug)} title={tip}>
       <span className="me-1">{icon}</span>
       {name}
     </button>
@@ -61,16 +182,6 @@ function GenrePill({ name, slug, state, onCycle }) {
 }
 
 /* ===================== Typeahead + tokens (pure React) ===================== */
-/**
- * props:
- *  - id, label, placeholder
- *  - options: [{ value, label }]
- *  - selected: [value]; onChange(newSelected)
- *  - freeInput: allow adding non-suggested text by Enter (default true)
- *  - minChars: min chars before showing menu (default 1)
- *  - maxItems: max matches to show (default 1000)
- *  - showValueRight: show the raw value on the right (default false)
- */
 function TypeaheadMulti({
   id,
   label,
@@ -79,7 +190,7 @@ function TypeaheadMulti({
   selected,
   onChange,
   freeInput = true,
-  minChars = 0,
+  minChars = 1,
   maxItems = 1000,
   showValueRight = false,
 }) {
@@ -99,7 +210,7 @@ function TypeaheadMulti({
     const query = q.trim().toLowerCase();
     if (query.length < minChars) return [];
     const out = (options || []).filter((o) => {
-      if (selected.includes(o.value)) return false;
+      if ((selected || []).includes(o.value)) return false;
       return (
         (o.label || "").toLowerCase().includes(query) ||
         (o.value || "").toLowerCase().includes(query)
@@ -111,7 +222,7 @@ function TypeaheadMulti({
   const add = (val) => {
     const v = (val || "").trim();
     if (!v) return;
-    if (!selected.includes(v)) onChange([...(selected || []), v]);
+    if (!(selected || []).includes(v)) onChange([...(selected || []), v]);
     setQ("");
     setHi(0);
     setOpen(true);
@@ -143,14 +254,17 @@ function TypeaheadMulti({
     }
   };
 
-  // close on outside click
   useEffect(() => {
     const handler = (e) => {
       if (!wrapRef.current) return;
       if (!wrapRef.current.contains(e.target)) setOpen(false);
     };
     document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    document.addEventListener("touchstart", handler, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", handler);
+      document.removeEventListener("touchstart", handler);
+    };
   }, []);
 
   const showMenu = open && q.trim().length >= minChars;
@@ -243,7 +357,7 @@ export default function Finder() {
     types: typesFromServer = [],
     languages: langsFromServer = [],
 
-    // Optional suggestion arrays (can be empty)
+    // Optional suggestion arrays
     publishersOriginal = [],
     publishersEnglish = [],
     producersOriginal = [],
@@ -319,7 +433,7 @@ export default function Finder() {
       [slug]: prev[slug] === null ? "inc" : prev[slug] === "inc" ? "exc" : null,
     }));
 
-  /* TAGS (typeahead include/exclude + mode) */
+  /* TAGS */
   const tagOptions = useMemo(
     () => (tagsFromServer || []).map((t) => ({ value: t.slug, label: t.name })),
     [tagsFromServer]
@@ -328,7 +442,7 @@ export default function Finder() {
   const [tagsInc, setTagsInc] = useState(() => parseCSV(filters.tags_inc || ""));
   const [tagsExc, setTagsExc] = useState(() => parseCSV(filters.tags_exc || ""));
 
-  /* GROUPS (single field with mode) – value is slug (or name fallback), label is name */
+  /* GROUPS */
   const groupOptions = useMemo(
     () =>
       (groupsFromServer || []).map((g) => ({
@@ -337,7 +451,7 @@ export default function Finder() {
       })),
     [groupsFromServer]
   );
-  const [groupMode, setGroupMode] = useState("inc"); // Include | Exclude selector
+  const [groupMode, setGroupMode] = useState("inc");
   const [groupsInc, setGroupsInc] = useState(() =>
     parseCSV(filters.groups_inc || filters.groups_include || "")
   );
@@ -345,9 +459,9 @@ export default function Finder() {
     parseCSV(filters.groups_exc || filters.groups_exclude || "")
   );
 
-  /* Reading Lists (single field with mode) – value == label */
+  /* Reading Lists */
   const readingOpts = useMemo(() => listToOptions(readingListOptions), [readingListOptions]);
-  const [readingMode, setReadingMode] = useState("exc"); // default Exclude
+  const [readingMode, setReadingMode] = useState("exc");
   const [readingInc, setReadingInc] = useState(() =>
     parseCSV(filters.reading_lists_inc || "")
   );
@@ -355,7 +469,7 @@ export default function Finder() {
     parseCSV(filters.reading_lists_exc || "")
   );
 
-  /* Publishers (single field with mode) – value == label (nice name) */
+  /* Publishers */
   const pubOOptions = useMemo(
     () => (publishersOriginal || []).map((n) => ({ value: n, label: n })),
     [publishersOriginal]
@@ -379,7 +493,7 @@ export default function Finder() {
     parseCSV(filters.publisher_english_exclude || "")
   );
 
-  /* Producers (single field with mode) – value == label (nice name) */
+  /* Producers */
   const prodOOptions = useMemo(
     () => (producersOriginal || []).map((n) => ({ value: n, label: n })),
     [producersOriginal]
@@ -413,7 +527,6 @@ export default function Finder() {
   const [firstMin, setFirstMin] = useState(filters.first_release_min || "");
   const [lastMin, setLastMin] = useState(filters.last_release_min || "");
 
-  /* helpers for single-field include/exclude controls */
   const listForMode = (mode, incArr, excArr) => (mode === "inc" ? incArr : excArr);
   const setterForMode = (mode, setInc, setExc) => (mode === "inc" ? setInc : setExc);
 
@@ -431,7 +544,6 @@ export default function Finder() {
       types: toCSV(types),
       languages: toCSV(languages),
 
-      // genres & tags
       genres_logic: genreLogic,
       genres_inc: toCSV(incGenres),
       genres_exc: toCSV(excGenres),
@@ -439,27 +551,22 @@ export default function Finder() {
       tags_inc: toCSV(tagsInc),
       tags_exc: toCSV(tagsExc),
 
-      // groups
       groups_inc: toCSV(groupsInc),
       groups_exc: toCSV(groupsExc),
 
-      // reading lists
       reading_lists_inc: toCSV(readingInc),
       reading_lists_exc: toCSV(readingExc),
 
-      // publishers
       publisher_original_include: toCSV(pubOInc),
       publisher_original_exclude: toCSV(pubOExc),
       publisher_english_include: toCSV(pubEInc),
       publisher_english_exclude: toCSV(pubEExc),
 
-      // producers
       original_producer_include: toCSV(prodOInc),
       original_producer_exclude: toCSV(prodOExc),
       english_producer_include: toCSV(prodEInc),
       english_producer_exclude: toCSV(prodEExc),
 
-      // counts / dates
       chapters_min: chaptersMin || undefined,
       reviews_min: reviewsMin || undefined,
       ratings_min: ratingsMin || undefined,
@@ -469,11 +576,10 @@ export default function Finder() {
       first_release_min: firstMin || undefined,
       last_release_min: lastMin || undefined,
 
-      // sort
       sort: sortMap[sortBy] || "sdate",
       dir: sortDir,
 
-      page: undefined, // reset pagination
+      page: undefined,
       ...extra,
     };
 
@@ -552,7 +658,13 @@ export default function Finder() {
               {/* search + sort */}
               <div className="row g-3 align-items-end">
                 <div className="col-md-6">
-                  <label className="form-label">Series Contains</label>
+                  <label className="form-label">
+                    Series Contains
+                    <InfoButton title="Series Contains">
+                      Search words that appear in a series title. Use plain keywords; it
+                      does a simple “contains” match.
+                    </InfoButton>
+                  </label>
                   <input
                     className="form-control"
                     value={title}
@@ -561,7 +673,10 @@ export default function Finder() {
                   />
                 </div>
                 <div className="col-md-4">
-                  <label className="form-label">Sort By</label>
+                  <label className="form-label">
+                    Sort By
+                    <InfoButton title="Sort By">Primary sort field for results.</InfoButton>
+                  </label>
                   <select
                     className="form-select"
                     value={sortBy}
@@ -577,7 +692,10 @@ export default function Finder() {
                   </select>
                 </div>
                 <div className="col-md-2">
-                  <label className="form-label">Order</label>
+                  <label className="form-label">
+                    Order
+                    <InfoButton title="Order">Ascending or descending.</InfoButton>
+                  </label>
                   <select
                     className="form-select"
                     value={sortDir}
@@ -593,7 +711,13 @@ export default function Finder() {
 
               {/* Type checkboxes */}
               <div className="mb-3">
-                <h6 className="mb-2">Type</h6>
+                <h6 className="mb-2">
+                  Series Type
+                  <InfoButton title="Series Type">
+                    Type of work (e.g., Web Novel, Light Novel). Checked types are
+                    included.
+                  </InfoButton>
+                </h6>
                 <div className="row">
                   {typeOptions.map((t) => (
                     <div className="col-6 col-md-4 col-lg-3" key={t}>
@@ -616,7 +740,12 @@ export default function Finder() {
 
               {/* Language checkboxes */}
               <div className="mb-3">
-                <h6 className="mb-2">Language</h6>
+                <h6 className="mb-2">
+                  Language
+                  <InfoButton title="Language">
+                    Original language of the series. Checked languages are included.
+                  </InfoButton>
+                </h6>
                 <div className="row">
                   {langOptions.map((l) => (
                     <div className="col-6 col-md-4 col-lg-3" key={l}>
@@ -641,9 +770,16 @@ export default function Finder() {
               <div className="mb-2">
                 <div className="d-flex justify-content-between align-items-center mb-2">
                   <div className="d-flex align-items-center">
-                    <h6 className="mb-0 me-2">Genre</h6>
+                    <h6 className="mb-0 me-2">
+                      Genre
+                      <InfoButton title="Genre">
+                        Click once to <strong>include</strong>, twice to{" "}
+                        <strong>exclude</strong>, third time to clear. AND = must match
+                        all included; OR = any.
+                      </InfoButton>
+                    </h6>
                     <select
-                      className="form-select form-select-sm w-auto"
+                      className="form-select form-select-sm w-auto ms-2"
                       value={genreLogic}
                       onChange={(e) => setGenreLogic(e.target.value)}
                       title="AND = match ALL; OR = match ANY"
@@ -671,10 +807,16 @@ export default function Finder() {
 
               <hr className="my-4" />
 
-              {/* TAGS (typeahead include/exclude) */}
+              {/* TAGS */}
               <div className="row g-3">
                 <div className="col-md-2">
-                  <label className="form-label">Tags Mode</label>
+                  <label className="form-label">
+                    Tags Mode
+                    <InfoButton title="Tags Mode">
+                      <strong>OR</strong>: match any included tag. <strong>AND</strong>:
+                      must contain all included tags.
+                    </InfoButton>
+                  </label>
                   <select
                     className="form-select"
                     value={tagMode}
@@ -685,29 +827,39 @@ export default function Finder() {
                   </select>
                 </div>
                 <div className="col-md-5">
+                  <div className="d-flex align-items-center">
+                    <label className="form-label mb-0">Tags Include</label>
+                    <InfoButton title="Tags Include">
+                      Results must contain these tags (according to Tags Mode).
+                    </InfoButton>
+                  </div>
                   <TypeaheadMulti
                     id="tags-inc"
-                    label="Tags Include"
                     placeholder="Type to search tags…"
                     options={tagOptions}
                     selected={tagsInc}
                     onChange={setTagsInc}
                     freeInput={false}
-                    minChars={0}
+                    minChars={1}
                     maxItems={1000}
                     showValueRight={false}
                   />
                 </div>
                 <div className="col-md-5">
+                  <div className="d-flex align-items-center">
+                    <label className="form-label mb-0">Tags Exclude</label>
+                    <InfoButton title="Tags Exclude">
+                      Hide series that contain any of these tags.
+                    </InfoButton>
+                  </div>
                   <TypeaheadMulti
                     id="tags-exc"
-                    label="Tags Exclude"
                     placeholder="Type to search tags…"
                     options={tagOptions}
                     selected={tagsExc}
                     onChange={setTagsExc}
                     freeInput={false}
-                    minChars={0}
+                    minChars={1}
                     maxItems={1000}
                     showValueRight={false}
                   />
@@ -716,10 +868,16 @@ export default function Finder() {
 
               <hr className="my-4" />
 
-              {/* GROUP (single field + mode) */}
+              {/* GROUP */}
               <div className="mb-2">
                 <div className="d-flex align-items-center mb-1">
-                  <h6 className="mb-0 me-2">Group</h6>
+                  <h6 className="mb-0 me-2">
+                    Group
+                    <InfoButton title="Group">
+                      Filter by scanlator/translation groups. <strong>Include</strong> =
+                      must have any selected. <strong>Exclude</strong> = must have none.
+                    </InfoButton>
+                  </h6>
                   <span className="me-1">[</span>
                   <select
                     className="form-select form-select-sm w-auto"
@@ -744,10 +902,15 @@ export default function Finder() {
                 />
               </div>
 
-              {/* READING LIST (single field + mode) */}
+              {/* READING LIST */}
               <div className="mb-2">
                 <div className="d-flex align-items-center mb-1">
-                  <h6 className="mb-0 me-2">Reading Lists</h6>
+                  <h6 className="mb-0 me-2">
+                    Reading Lists
+                    <InfoButton title="Reading Lists">
+                      Filter against your reading list status (Reading, Completed, etc.).
+                    </InfoButton>
+                  </h6>
                   <span className="me-1">[</span>
                   <select
                     className="form-select form-select-sm w-auto"
@@ -766,7 +929,7 @@ export default function Finder() {
                   selected={listForMode(readingMode, readingInc, readingExc)}
                   onChange={setterForMode(readingMode, setReadingInc, setReadingExc)}
                   freeInput={false}
-                  minChars={0}      // small list; show on focus
+                  minChars={0}
                   maxItems={1000}
                   showValueRight={false}
                 />
@@ -774,11 +937,16 @@ export default function Finder() {
 
               <hr className="my-4" />
 
-              {/* PUBLISHERS (each single field + mode) */}
+              {/* PUBLISHERS */}
               <div className="row g-3">
                 <div className="col-md-6">
                   <div className="d-flex align-items-center mb-1">
-                    <h6 className="mb-0 me-2">Original Publisher</h6>
+                    <h6 className="mb-0 me-2">
+                      Original Publisher
+                      <InfoButton title="Original Publisher">
+                        Publisher in the original language/region.
+                      </InfoButton>
+                    </h6>
                     <span className="me-1">[</span>
                     <select
                       className="form-select form-select-sm w-auto"
@@ -805,7 +973,12 @@ export default function Finder() {
 
                 <div className="col-md-6">
                   <div className="d-flex align-items-center mb-1">
-                    <h6 className="mb-0 me-2">English Publisher</h6>
+                    <h6 className="mb-0 me-2">
+                      English Publisher
+                      <InfoButton title="English Publisher">
+                        English-language publisher or license holder.
+                      </InfoButton>
+                    </h6>
                     <span className="me-1">[</span>
                     <select
                       className="form-select form-select-sm w-auto"
@@ -833,11 +1006,16 @@ export default function Finder() {
 
               <hr className="my-4" />
 
-              {/* PRODUCERS (each single field + mode) */}
+              {/* PRODUCERS */}
               <div className="row g-3">
                 <div className="col-md-6">
                   <div className="d-flex align-items-center mb-1">
-                    <h6 className="mb-0 me-2">Original Producer</h6>
+                    <h6 className="mb-0 me-2">
+                      Original Producer
+                      <InfoButton title="Original Producer">
+                        Production studio or group for the original release.
+                      </InfoButton>
+                    </h6>
                     <span className="me-1">[</span>
                     <select
                       className="form-select form-select-sm w-auto"
@@ -864,7 +1042,12 @@ export default function Finder() {
 
                 <div className="col-md-6">
                   <div className="d-flex align-items-center mb-1">
-                    <h6 className="mb-0 me-2">English Producer</h6>
+                    <h6 className="mb-0 me-2">
+                      English Producer
+                      <InfoButton title="English Producer">
+                        Production studio or group involved with the English release.
+                      </InfoButton>
+                    </h6>
                     <span className="me-1">[</span>
                     <select
                       className="form-select form-select-sm w-auto"
@@ -897,6 +1080,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     Chapters <span className="text-muted">[min]</span>
+                    <InfoButton title="Chapters (min)">
+                      Minimum number of chapters a series must have.
+                    </InfoButton>
                   </label>
                   <input
                     type="number"
@@ -909,6 +1095,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     Release Frequency <span className="text-muted">[max days]</span>
+                    <InfoButton title="Release Frequency">
+                      Average days between chapter releases (lower is faster).
+                    </InfoButton>
                   </label>
                   <input
                     type="number"
@@ -922,6 +1111,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     Reviews <span className="text-muted">[min]</span>
+                    <InfoButton title="Reviews (min)">
+                      Minimum total reviews (any rating).
+                    </InfoButton>
                   </label>
                   <input
                     type="number"
@@ -934,6 +1126,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     Rating <span className="text-muted">[min]</span>
+                    <InfoButton title="Average Rating (min)">
+                      Minimum average review rating (0–5).
+                    </InfoButton>
                   </label>
                   <input
                     type="number"
@@ -948,6 +1143,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     # Ratings <span className="text-muted">[min]</span>
+                    <InfoButton title="# Ratings (min)">
+                      Minimum number of ratings (reviews with a rating).
+                    </InfoButton>
                   </label>
                   <input
                     type="number"
@@ -960,6 +1158,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     Readers <span className="text-muted">[min]</span>
+                    <InfoButton title="Readers (min)">
+                      Minimum number of users who added the series to any list.
+                    </InfoButton>
                   </label>
                   <input
                     type="number"
@@ -972,6 +1173,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     First Release Date <span className="text-muted">[min]</span>
+                    <InfoButton title="First Release Date (min)">
+                      Earliest chapter date must be on/after this date.
+                    </InfoButton>
                   </label>
                   <input
                     type="date"
@@ -983,6 +1187,9 @@ export default function Finder() {
                 <div className="col-6 col-md-3">
                   <label className="form-label">
                     Last Release Date <span className="text-muted">[min]</span>
+                    <InfoButton title="Last Release Date (min)">
+                      Most recent chapter date must be on/after this date.
+                    </InfoButton>
                   </label>
                   <input
                     type="date"
