@@ -11,15 +11,21 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Schema;
 use Symfony\Component\DomCrawler\Crawler;
 
 class SourceRunner
 {
     /**
      * Run one source (either "releases" or "series").
-     * - rules.max_items:      items per run (default 20)
-     * - rules.desired_total:  series-only, cumulative target across runs
-     * - rules.auto_pause_when_done: set active=false when desired_total is reached
+     *
+     * Rules keys consumed here (all optional):
+     * - rules.max_items:            items per run (default 20)
+     * - rules.desired_total:        series-only, cumulative target across runs
+     * - rules.auto_pause_when_done: (series) set active=false when desired_total is reached
+     * - rules.progressive_backfill: when true, remember next page in rules.crawl_state.next_url
+     * - rules.pages_per_run:        page budget per run when progressive_backfill=true (default 1)
+     * - rules.fields_selectors:     selectors used by extractors
      */
     public function run(int $sourceId): int
     {
@@ -32,9 +38,9 @@ class SourceRunner
 
         // SERIES: honor desired_total before doing any work
         if (($source->target ?? 'releases') === 'series') {
-            $state        = (array) ($rules['crawl_state'] ?? []);
-            $importedSoFar= (int) ($state['imported_total'] ?? 0);
-            $desiredTotal = (int) ($rules['desired_total'] ?? 0);
+            $state         = (array) ($rules['crawl_state'] ?? []);
+            $importedSoFar = (int) ($state['imported_total'] ?? 0);
+            $desiredTotal  = (int) ($rules['desired_total'] ?? 0);
 
             if ($desiredTotal > 0 && $importedSoFar >= $desiredTotal) {
                 if (!empty($rules['auto_pause_when_done'])) {
@@ -59,9 +65,10 @@ class SourceRunner
         }
 
         // ---------------- RELEASES path ----------------
+        $nextUrl = null; // filled by collectHtml() when progressive_backfill is on
         $items = $source->kind === 'rss'
             ? $this->collectRss($source, $maxItems)
-            : $this->collectHtml($source, $maxItems);
+            : $this->collectHtml($source, $maxItems, $nextUrl);
 
         $count = 0;
         foreach ($items as $it) {
@@ -90,6 +97,16 @@ class SourceRunner
             if ($count >= $maxItems) break;
         }
 
+        // Persist progressive pointer for releases
+        if (!empty($rules['progressive_backfill'])) {
+            if ($nextUrl) {
+                $rules['crawl_state']['next_url'] = $nextUrl;
+            } else {
+                unset($rules['crawl_state']['next_url']);
+            }
+            $source->forceFill(['rules' => $rules])->saveQuietly();
+        }
+
         $this->touchLastFetched($source);
         return $count;
     }
@@ -103,6 +120,7 @@ class SourceRunner
      * - obey rules.max_items (items per run) & rules.batch_size (series-only cap)
      * - obey rules.desired_total cumulative target
      * - resume using crawl_state.cursor & crawl_state.seen
+     * - progressive paging via crawl_state.next_url when rules.progressive_backfill=true
      */
     protected function runSeries(FeedSource $source, int $maxItems): int
     {
@@ -128,7 +146,6 @@ class SourceRunner
         if ($desiredTotal > 0) {
             $remaining = max(0, $desiredTotal - $importedSoFar);
             if ($remaining <= 0) {
-                // already handled by caller, but be safe
                 $this->touchLastFetched($source);
                 return 0;
             }
@@ -141,8 +158,16 @@ class SourceRunner
 
         // 1) Collect a window of entries (listing pages, possibly multiple)
         $maxFetch = max($perRun * 4, $maxItems ?: 200);  // conservative prefetch
-        $entries  = $this->seriesCollectEntriesPaginated($source, $fields, $rules, $maxFetch, $delayMs);
+        $nextUrl  = null; // will be filled by seriesCollectEntriesPaginated()
+        $entries  = $this->seriesCollectEntriesPaginated($source, $fields, $rules, $maxFetch, $delayMs, $nextUrl);
+
         if (empty($entries)) {
+            // still store/clear next_url so we keep walking pages across runs
+            if (!empty($rules['progressive_backfill'])) {
+                if ($nextUrl) $rules['crawl_state']['next_url'] = $nextUrl;
+                else unset($rules['crawl_state']['next_url']);
+                $source->forceFill(['rules' => $rules])->saveQuietly();
+            }
             $this->touchLastFetched($source);
             return 0;
         }
@@ -183,6 +208,12 @@ class SourceRunner
         }
 
         if (empty($toProcess)) {
+            // even if nothing to process, carry forward pagination pointer
+            if (!empty($rules['progressive_backfill'])) {
+                if ($nextUrl) $rules['crawl_state']['next_url'] = $nextUrl;
+                else unset($rules['crawl_state']['next_url']);
+                $source->forceFill(['rules' => $rules])->saveQuietly();
+            }
             $this->touchLastFetched($source);
             return 0;  // nothing new to process
         }
@@ -203,9 +234,8 @@ class SourceRunner
             if ($delayMs) usleep($delayMs * 1000);
         }
 
-        // 5) Update resume state
+        // 5) Update resume state (cursor/seen/imported_total + next_url)
         if (empty($toProcess) || ($succeeded === 0 && $processedFromCursor > 0)) {
-            // If we had nothing fresh and only scanned from cursor, advance it
             $cursor = min($cursor + $processedFromCursor, max(0, count($entries) - 1));
         }
         if (count($seen) > 10000) {
@@ -219,6 +249,11 @@ class SourceRunner
             'updated_at'    => now()->toIso8601String(),
             'imported_total'=> (int) ($importedSoFar + $succeeded), // cumulative successes
         ];
+        if (!empty($rules['progressive_backfill'])) {
+            if ($nextUrl) $rules['crawl_state']['next_url'] = $nextUrl;
+            else unset($rules['crawl_state']['next_url']);
+        }
+
         $source->forceFill(['rules' => $rules])->saveQuietly();
         $this->touchLastFetched($source);
 
@@ -235,25 +270,40 @@ class SourceRunner
 
     /**
      * Crawl listing pages and collect entries (url + title) in encounter order.
+     * Progressive behavior:
+     *  - Start from rules.crawl_state.next_url when progressive_backfill is enabled
+     *  - Only visit rules.pages_per_run pages (default 1)
+     *  - Return the next page URL pointer via $nextUrl for the next run
      */
     protected function seriesCollectEntriesPaginated(
         FeedSource $source,
         array $fields,
         array $rules,
         int $maxEntries,
-        int $delayMs
+        int $delayMs,
+        ?string &$nextUrl = null
     ): array {
         $startUrl = $source->url;
+        if (!empty($rules['progressive_backfill']) && !empty($rules['crawl_state']['next_url'])) {
+            $startUrl = (string) $rules['crawl_state']['next_url'];
+        }
+
         $paging   = (string) ($source->paging_mode ?? '');
         $nextSel  = (string) ($source->next_link_selector ?? '');
         $pageTpl  = (string) ($source->page_url_template ?? '');
+
+        // Page budget
         $maxPages = (int) ($source->backfill_max_pages ?? 1);
+        if (!empty($rules['progressive_backfill'])) {
+            $maxPages = max(1, (int) ($rules['pages_per_run'] ?? 1));
+        }
 
         $collected = [];
         $seenPages = [];
         $queue     = [$startUrl];
         $page      = 0;
 
+        // walk pages
         while (!empty($queue) && $page < max(1, $maxPages) && count($collected) < $maxEntries) {
             $url = array_shift($queue);
             if (!$url || isset($seenPages[$url])) {
@@ -279,7 +329,7 @@ class SourceRunner
                 if (count($collected) >= $maxEntries) break;
             }
 
-            // next page(s)
+            // enqueue next page
             if (count($collected) < $maxEntries) {
                 if ($paging === 'selector' && $nextSel) {
                     try {
@@ -296,6 +346,11 @@ class SourceRunner
 
             $page++;
             if ($delayMs) usleep($delayMs * 1000);
+        }
+
+        // remember where to resume from in progressive mode
+        if (!empty($rules['progressive_backfill']) && !empty($queue)) {
+            $nextUrl = reset($queue); // next page to visit on next run
         }
 
         return $collected;
@@ -693,27 +748,46 @@ class SourceRunner
         return $out;
     }
 
-    protected function collectHtml(FeedSource $source, int $maxItems): array
+    /**
+     * HTML releases collector with progressive paging support.
+     * When rules.progressive_backfill=true:
+     *  - starts from rules.crawl_state.next_url if any
+     *  - walks up to rules.pages_per_run pages (default 1)
+     *  - returns the next page pointer via &$nextUrl
+     */
+    protected function collectHtml(FeedSource $source, int $maxItems, ?string &$nextUrl = null): array
     {
         $rules  = (array) ($source->rules ?? []);
         $fields = (array) ($rules['fields_selectors'] ?? []);
 
+        // start URL (progressive)
+        $startUrl = $source->url;
+        if (!empty($rules['progressive_backfill']) && !empty($rules['crawl_state']['next_url'])) {
+            $startUrl = (string) $rules['crawl_state']['next_url'];
+        }
+
         $collected = [];
         $visited   = [];
-        $toFetch   = [$source->url];
+        $queue     = [$startUrl];
+
+        // page budget
         $maxPages  = (int) ($source->backfill_max_pages ?? 1);
+        if (!empty($rules['progressive_backfill'])) {
+            $maxPages = max(1, (int) ($rules['pages_per_run'] ?? 1));
+        }
+
         $paging    = (string) ($source->paging_mode ?? '');
         $nextSel   = (string) ($source->next_link_selector ?? '');
         $pageTpl   = (string) ($source->page_url_template ?? '');
 
-        for ($page = 0; $page < $maxPages && !empty($toFetch) && count($collected) < $maxItems; $page++) {
-            $url = array_shift($toFetch);
-            if (!$url || isset($visited[$url])) continue;
+        $page = 0;
+        while ($page < $maxPages && !empty($queue) && count($collected) < $maxItems) {
+            $url = array_shift($queue);
+            if (!$url || isset($visited[$url])) { $page++; continue; }
             $visited[$url] = true;
 
             $crawler = $this->fetchCrawler($url, $rules);
-
-            $found = $this->extractItemsFromCrawler($crawler, $url, $fields, $rules, $maxItems - count($collected));
+            $found   = $this->extractItemsFromCrawler($crawler, $url, $fields, $rules, $maxItems - count($collected));
             $collected = array_merge($collected, $found);
 
             if (count($collected) >= $maxItems) break;
@@ -723,13 +797,20 @@ class SourceRunner
                     $node = $crawler->filter($nextSel)->first();
                     if ($node->count()) {
                         $href = $node->attr('href') ?: $node->attr('data-href');
-                        if ($href) $toFetch[] = $this->absolutize($url, $href);
+                        if ($href) $queue[] = $this->absolutize($url, $href);
                     }
                 } catch (\Throwable $e) {}
             } elseif ($paging === 'template' && $pageTpl) {
                 $next = str_replace(['{page}', '{i}'], (string) ($page + 2), $pageTpl);
-                $toFetch[] = $this->absolutize($url, $next);
+                $queue[] = $this->absolutize($url, $next);
             }
+
+            $page++;
+        }
+
+        // remember where to resume from
+        if (!empty($rules['progressive_backfill']) && !empty($queue)) {
+            $nextUrl = reset($queue);
         }
 
         return array_slice($collected, 0, $maxItems);
@@ -870,15 +951,15 @@ class SourceRunner
 
         return 'webnovel';
     }
-
     protected function touchLastFetched(FeedSource $source): void
     {
         try {
-            if (\Schema::hasColumn('feed_sources', 'last_fetched_at')) {
+            if (Schema::hasColumn('feed_sources', 'last_fetched_at')) {
                 $source->forceFill(['last_fetched_at' => now()])->saveQuietly();
             }
         } catch (\Throwable $e) {}
     }
+
 
     /**
      * Split a delimited string into tokens. Preserves multi-word tokens.

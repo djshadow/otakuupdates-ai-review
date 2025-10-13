@@ -1,5 +1,4 @@
-// resources/js/Pages/Admin/Sources/SourceForm.jsx
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Link } from '@inertiajs/react';
 import axios from 'axios';
 
@@ -13,17 +12,23 @@ const Info = ({ title }) => (
   <span className="ms-1 small text-muted" title={title} role="img" aria-label="info">ℹ️</span>
 );
 
-/**
- * Robust, context-aware selector picker (same as your Create.jsx)
- */
+/* ===================== injected selector picker ===================== */
 function injectedPickerScript() {
   return `
   (function(){
     try{
       const $d = document;
       const API = { mode: null, contextSel: null, contextEl: null };
-      const CLS = { any:'__ou_mark', container:'__ou_mark--container', link:'__ou_mark--link',
-                    title:'__ou_mark--title', date:'__ou_mark--date', author:'__ou_mark--author', hover:'__ou_hover_box' };
+      const CLS = {
+        any:'__ou_mark',
+        container:'__ou_mark--container',
+        link:'__ou_mark--link',
+        title:'__ou_mark--title',
+        date:'__ou_mark--date',
+        author:'__ou_mark--author',
+        next:'__ou_mark--next',
+        hover:'__ou_hover_box'
+      };
       let hoverBox;
 
       function ensureHoverBox(){
@@ -48,6 +53,7 @@ function injectedPickerScript() {
         .\${CLS.title}{ outline-color:#22c55e; background:rgba(34,197,94,.08); }
         .\${CLS.date}{ outline-color:#a78bfa; background:rgba(167,139,250,.08); }
         .\${CLS.author}{ outline-color:#f43f5e; background:rgba(244,63,94,.08); }
+        .\${CLS.next}{ outline-color:#9333ea; background:rgba(147,51,234,.10); }
       \`; $d.head.appendChild(style);
 
       function stomp(e){ e.preventDefault(); e.stopPropagation(); if(e.stopImmediatePropagation) e.stopImmediatePropagation(); }
@@ -174,7 +180,7 @@ function injectedPickerScript() {
       }
 
       function clearMarks(role){
-        const roles=role?[role]:['container','link','title','date','author'];
+        const roles=role?[role]:['container','link','title','date','author','next'];
         roles.forEach(r=>{
           $d.querySelectorAll('.'+CLS.any+'.'+CLS[r]).forEach(el=>el.classList.remove(CLS.any,CLS[r]));
         });
@@ -189,7 +195,7 @@ function injectedPickerScript() {
       $d.addEventListener('mouseover', e=>{
         if(!API.mode) return;
         const t = e.target;
-        if(API.mode==='link'){
+        if(API.mode==='link' || API.mode==='next'){
           const a=t.closest('a');
           if(a){ showHover(a); return; }
         }
@@ -200,7 +206,7 @@ function injectedPickerScript() {
       $d.addEventListener('click', function(e){
         if(!API.mode) return; e.preventDefault(); e.stopPropagation(); if(e.stopImmediatePropagation) e.stopImmediatePropagation();
         let picked = e.target;
-        if(API.mode==='link'){
+        if(API.mode==='link' || API.mode==='next'){
           const a=e.target.closest('a');
           if(!a) return;
           picked=a;
@@ -210,9 +216,6 @@ function injectedPickerScript() {
         if(API.mode==='container'){
           selector = buildBestSelector(picked, null);
           pretty   = prettyBreadcrumb(picked);
-        } else if(API.mode==='link'){
-          selector = buildBestSelector(picked, API.contextEl||null);
-          pretty   = 'a';
         } else {
           selector = buildBestSelector(picked, API.contextEl||null);
           pretty   = prettyBreadcrumb(picked);
@@ -246,11 +249,12 @@ function injectedPickerScript() {
   })();`;
 }
 
+/* ===================== series field defs ===================== */
 const SERIES_FIELD_DEFS = [
   { k:'title_selector',               label:'Title (list page)',         hint:'Selector that matches each series title in the listing (ideally an <a>)', role:'title' },
   { k:'description_selector',         label:'Description',               hint:'Selector for synopsis on detail page', role:'title' },
   { k:'associated_names_selector',    label:'Associated Names',          hint:'Selector that contains alternative names', role:'title' },
-  { k:'image_selector',               label:'Image',                     hint:'<img> on detail page; src will be read', role:'title' },
+  { k:'image_selector',               label:'Image',                     hint:'<img> on detail page; src will be read ("selector" or "selector@data-src")', role:'title' },
   { k:'type_selector',                label:'Type',                      hint:'Text such as novel / manga / anime', role:'title' },
   { k:'language_selector',            label:'Language',                  hint:'Language text (can be a link; clicking won’t navigate while picking)', role:'title' },
   { k:'authors_selector',             label:'Authors',                   hint:'Multiple values allowed; we’ll split by comma/line', role:'title' },
@@ -266,23 +270,20 @@ const SERIES_FIELD_DEFS = [
 ];
 
 export default function SourceForm({
-  mode = 'create',                 // 'create' | 'edit'
-  initial = {},                    // initial values (for edit preload or create defaults)
+  mode = 'create',
+  initial = {},
   seriesOptions = [],
   groupOptions  = [],
-  onSubmit,                        // (payload) => void
+  onSubmit,
 }) {
-  // merged defaults
+  // defaults
   const defaults = {
-    // basic
     name: '', url: '', kind: 'html',
     target: 'releases', content_type: 'novel',
     interval: 20, active: true, backfill: false, rpm: 60,
 
-    // bindings
     series_id: '', group_id: '', auto_approve: false,
 
-    // builder
     builder_mode: 'auto',
 
     // selectors (releases)
@@ -292,26 +293,27 @@ export default function SourceForm({
     description_selector: '', associated_names_selector: '', image_selector: '', type_selector: '',
     language_selector: '', authors_selector: '', artists_selector: '', year_selector: '',
     status_in_coo_selector: '', licensed_selector: '', completely_translated_selector: '',
-    original_publisher_selector: '', english_publisher_selector: '', genres_selector: '', tags_selector: '',
+    original_publisher_selector: '', english_publisher_selector: '',
+    original_producer_selector: '', english_producer_selector: '',
+    genres_selector: '', tags_selector: '',
 
-    // rules text
     rules_include: '', rules_exclude: '', rules_title_clean: '', rules_series_from_title: '', rules_aliases_text: '',
 
-    // backfill & paging
+    // paging & backfill
     paging_mode: '', next_link_selector: '', page_url_template: '', backfill_max_pages: 5,
 
-    // NEW controls
-    items_per_run: 20,        // how many items to process per run (series or releases)
-    pages_per_run: 1,         // how many pages to crawl per run when progressive backfill is on
-    render_js: true,          // use headless browser for preview/server test
-    progressive_backfill: true, // continue deeper pages across runs (series & releases)
+    // knobs used by runner
+    items_per_run: 20,
+    pages_per_run: 1,
+    render_js: true,
+    progressive_backfill: true,
   };
 
   const [form, setForm] = useState({ ...defaults, ...initial });
 
   const setData = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
 
-  // Preview state
+  // preview state
   const [previewUrl, setPreviewUrl] = useState(form.url || '');
   const [previewHtml, setPreviewHtml] = useState('');
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -326,6 +328,13 @@ export default function SourceForm({
   const isSeries = form.target === 'series';
   const manualGateOK = !!(form.article_container && form.link_selector);
 
+  // convenience: open list page quickly
+  const openListPage = () => {
+    if (!form.url) return;
+    setHasLoadedDetail(false);
+    loadPreviewFor(form.url, { markDetail: false });
+  };
+
   useEffect(() => {
     setPreviewUrl(form.url);
     setHasLoadedDetail(false);
@@ -336,12 +345,10 @@ export default function SourceForm({
     function onMsg(ev){
       if (!ev?.data) return;
       if (ev.data.type === 'ou.selector') {
-        const { selector, pretty, role, href } = ev.data;
+        const { selector, role, href } = ev.data;
         if (!pickingField) return;
 
-        const isPickingListTitle = (pickingField === 'title_selector');
-
-        // small guard: avoid tag/genre/category links for titles
+        // guard: avoid tag/genre links as title picks on list
         const looksLikeTag = (u) => {
           if(!u) return false;
           try{
@@ -350,13 +357,23 @@ export default function SourceForm({
                    /[?&](tag|tags|genre|genres|category|categories)=/.test(s);
           }catch{ return false; }
         };
+
+        const isPickingListTitle = (pickingField === 'title_selector');
+
         if (isSeries && isPickingListTitle && looksLikeTag(href)) {
           alert('That looks like a tag/genre link. Please pick the actual series title link.');
           return;
         }
 
-        setData(pickingField, (selector || pretty || '').trim());
+        // write selector
+        setData(pickingField, (selector || '').trim());
 
+        // UX sugar: if user picked Next link selector but mode isn't set, default paging mode=selector
+        if (pickingField === 'next_link_selector' && !form.paging_mode) {
+          setData('paging_mode', 'selector');
+        }
+
+        // auto-open detail once after picking Title (series list)
         if (isSeries && isPickingListTitle && href && !hasLoadedDetail) {
           setPickingField(null);
           setHasLoadedDetail(true);
@@ -372,7 +389,7 @@ export default function SourceForm({
     }
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [pickingField, form.target, hasLoadedDetail]);
+  }, [pickingField, form.target, hasLoadedDetail, form.paging_mode, form.url]);
 
   // preview
   const loadPreviewFor = async (targetUrl, { markDetail = false } = {}) => {
@@ -401,29 +418,19 @@ export default function SourceForm({
   function onIframeLoad(){ computeMatchesAndHighlight(); }
   function safeQuery(root, sel){ try { return sel ? root.querySelector(sel) : null; } catch { return null; } }
 
-  // highlight
+  // highlight matches inside preview
   function computeMatchesAndHighlight(){
-    const doc = iframeRef.current?.contentDocument;
-    if(!doc) return;
+    if (!iframeRef.current?.contentDocument) return;
 
     postToIframe('ou.clear', {});
-    const isS = isSeries;
-    let items=[]; let total=0;
+
+    const doc = iframeRef.current.contentDocument;
 
     try{
-      if(isS){
+      if (isSeries) {
         const tSel = (form.title_selector||'').trim();
         if (tSel){
-          const nodes = doc.querySelectorAll(tSel);
-          total = nodes.length;
           postToIframe('ou.highlight', { role:'title', selector: tSel });
-          nodes.forEach(n=>{
-            const a = n.matches('a') ? n : n.querySelector('a');
-            items.push({
-              title: (n.textContent||a?.textContent||'').trim(),
-              url: a?.getAttribute('data-ouhref') || a?.getAttribute('href') || '',
-            });
-          });
         }
         SERIES_FIELD_DEFS.forEach(f=>{
           if(f.k==='title_selector') return;
@@ -438,51 +445,17 @@ export default function SourceForm({
           date: (form.date_selector||'').trim(),
           author: (form.author_selector||'').trim(),
         };
-
-        if(fields.container && fields.link){
-          const containers = doc.querySelectorAll(fields.container);
-          total = containers.length;
-          postToIframe('ou.highlight', { role:'container', selector: fields.container });
-
-          containers.forEach(cont=>{
-            const a = safeQuery(cont, fields.link);
-            if(!a) return;
-            const url = a.getAttribute('data-ouhref') || a.getAttribute('href') || '';
-            const tEl = fields.title ? safeQuery(cont, fields.title) : a;
-            const dEl = fields.date ? safeQuery(cont, fields.date) : null;
-            const auEl = fields.author ? safeQuery(cont, fields.author) : null;
-
-            items.push({
-              title: (tEl?.textContent||'').trim(), url,
-              date: dEl ? (dEl.textContent||'').trim() : '',
-              author: auEl ? (auEl.textContent||'').trim() : '',
-            });
-          });
-
-          if(fields.link)   postToIframe('ou.highlight', { role:'link',   selector: fields.container + ' ' + fields.link });
-          if(fields.title)  postToIframe('ou.highlight', { role:'title',  selector: fields.container + ' ' + fields.title });
-          if(fields.date)   postToIframe('ou.highlight', { role:'date',   selector: fields.container + ' ' + fields.date });
-          if(fields.author) postToIframe('ou.highlight', { role:'author', selector: fields.container + ' ' + fields.author });
-
-        } else if (fields.title){
-          const titles = doc.querySelectorAll(fields.title);
-          total = titles.length;
-          postToIframe('ou.highlight', { role:'title', selector: fields.title });
-          postToIframe('ou.highlight', { role:'link',  selector: fields.title + (fields.title.includes('a')?'':' a') });
-          titles.forEach(t=>{
-            const a = t.matches('a') ? t : t.querySelector('a');
-            if(!a) return;
-            items.push({
-              title: (t.textContent||a.textContent||'').trim(),
-              url: a.getAttribute('data-ouhref') || a.getAttribute('href') || '',
-              date:'', author:''
-            });
-          });
-        }
+        if(fields.container) postToIframe('ou.highlight', { role:'container', selector: fields.container });
+        if(fields.link && fields.container) postToIframe('ou.highlight', { role:'link', selector: fields.container + ' ' + fields.link });
+        if(fields.title) postToIframe('ou.highlight', { role:'title', selector: fields.title });
+        if(fields.date && fields.container) postToIframe('ou.highlight', { role:'date', selector: fields.container + ' ' + fields.date });
+        if(fields.author && fields.container) postToIframe('ou.highlight', { role:'author', selector: fields.container + ' ' + fields.author });
       }
-    }catch{}
 
-    // (we only show list in server side test card below)
+      // NEW: highlight next-link if present (works on listing pages)
+      const nSel = (form.next_link_selector || '').trim();
+      if (nSel) postToIframe('ou.highlight', { role:'next', selector: nSel });
+    }catch{}
   }
 
   function scheduleTest(){
@@ -491,7 +464,7 @@ export default function SourceForm({
     testTimer.current = setTimeout(()=> { testFetch(); }, 500);
   }
 
-  // re-test on changes
+  // re-test on changes (not strictly needed for next_link, but harmless)
   useEffect(()=>{
     scheduleTest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -502,6 +475,7 @@ export default function SourceForm({
     form.language_selector, form.authors_selector, form.artists_selector, form.year_selector,
     form.status_in_coo_selector, form.licensed_selector, form.completely_translated_selector,
     form.original_publisher_selector, form.english_publisher_selector, form.genres_selector, form.tags_selector,
+    form.next_link_selector
   ]);
 
   async function testFetch(){
@@ -531,6 +505,8 @@ export default function SourceForm({
           completely_translated: form.completely_translated_selector || null,
           original_publisher:  form.original_publisher_selector || null,
           english_publisher:   form.english_publisher_selector || null,
+          original_producer:   form.original_producer_selector || null,
+          english_producer:    form.english_producer_selector || null,
           genres:              form.genres_selector || null,
           tags:                form.tags_selector || null,
         },
@@ -566,7 +542,6 @@ export default function SourceForm({
       series_from_title: form.rules_series_from_title || undefined,
       aliases: Object.keys(aliases).length ? aliases : undefined,
 
-      // NEW knobs used by runner
       items_per_run: Number(form.items_per_run)||20,
       pages_per_run: Number(form.pages_per_run)||1,
       progressive_backfill: !!form.progressive_backfill,
@@ -590,6 +565,8 @@ export default function SourceForm({
         completely_translated: form.completely_translated_selector || null,
         original_publisher:  form.original_publisher_selector || null,
         english_publisher:   form.english_publisher_selector || null,
+        original_producer:   form.original_producer_selector || null,
+        english_producer:    form.english_producer_selector || null,
         genres:              form.genres_selector || null,
         tags:                form.tags_selector || null,
       },
@@ -610,7 +587,7 @@ export default function SourceForm({
     selector: form.article_container || null,
     rules: packRules(),
     paging_mode: form.paging_mode || null,
-    next_link_selector: form.next_link_selector || null,
+    next_link_selector: form.next_link_selector || null,      // <-- picked now
     page_url_template: form.page_url_template || null,
     backfill_max_pages: Number(form.backfill_max_pages)||1,
     series_id: form.target==='releases' && form.series_id ? Number(form.series_id) : null,
@@ -622,6 +599,30 @@ export default function SourceForm({
     e.preventDefault();
     if (typeof onSubmit === 'function') onSubmit(buildPayload());
   };
+
+  /* ============ tiny helper: a generic PickerButton ============ */
+  const PickerButton = ({ fieldKey, mode, disabled, title, children }) => (
+    <button
+      type="button"
+      className={`btn ${pickingField===fieldKey?'btn-primary':'btn-outline-primary'}`}
+      disabled={disabled}
+      title={title}
+      onClick={()=>{
+        const next = pickingField===fieldKey ? null : fieldKey;
+        setPickingField(next);
+        if (next) {
+          if (mode === 'link' && form.article_container) {
+            postToIframe('ou.setContext', { selector: form.article_container });
+          }
+          postToIframe('ou.setPick', { mode });
+        } else {
+          postToIframe('ou.clear', {});
+        }
+      }}
+    >
+      {pickingField===fieldKey ? 'Picking…' : (children || 'Pick')}
+    </button>
+  );
 
   return (
     <form onSubmit={submit}>
@@ -638,8 +639,12 @@ export default function SourceForm({
                     <input className="form-control" value={form.url}
                       onChange={(e)=>setData('url', e.target.value)}
                       placeholder="https://site.com/list-or-feed" required />
+                    <button type="button" className="btn btn-outline-secondary"
+                      onClick={openListPage} disabled={!form.url || loadingPreview}>
+                      {loadingPreview ? 'Opening…' : 'Open List'}
+                    </button>
                     <button type="button" className="btn btn-outline-primary"
-                      onClick={loadPreview} disabled={!form.url || loadingPreview}>
+                      onClick={loadPreview} disabled={!previewUrl || loadingPreview}>
                       {loadingPreview ? 'Loading…' : 'Open Preview'}
                     </button>
                   </div>
@@ -761,7 +766,7 @@ export default function SourceForm({
                   </div>
                 </div>
 
-                {/* Builder tabs */}
+                {/* Builder tabs (releases only) */}
                 {form.target !== 'series' && (
                   <div className="col-12">
                     <ul className="nav nav-tabs">
@@ -783,8 +788,47 @@ export default function SourceForm({
                 {isSeries ? (
                   <>
                     <div className="col-12 text-muted small">
-                      Pick the <strong>Title</strong> on the listing first — we’ll auto-open its detail page once. Then pick the rest.
+                      1) On the listing page, pick <strong>Title</strong> &nbsp;
+                      2) (Optional) pick <strong>Next page link</strong> &nbsp;
+                      3) We’ll open one detail page so you can pick the rest.
                     </div>
+
+                    {/* Next page picker (works best on listing) */}
+                    <div className="col-12">
+                      <label className="form-label">
+                        Next page link (CSS) <Info title="Click the pagination “Next” link on the LIST page to auto-fill this selector"/>
+                      </label>
+                      <div className="input-group">
+                        <input
+                          className="form-control"
+                          placeholder=".pagination a.next"
+                          value={form.next_link_selector}
+                          onChange={(e)=>{ setData('next_link_selector', e.target.value); }}
+                        />
+                        <PickerButton
+                          fieldKey="next_link_selector"
+                          mode="next"
+                          disabled={!previewHtml}
+                          title="Pick the Next pagination link on the listing page"
+                        >
+                          Pick
+                        </PickerButton>
+                        <button
+                          type="button"
+                          className="btn btn-outline-secondary"
+                          disabled={!previewHtml || !form.next_link_selector}
+                          onClick={()=>postToIframe('ou.highlight',{ role:'next', selector: form.next_link_selector })}
+                          title="Highlight matches"
+                        >
+                          Highlight
+                        </button>
+                      </div>
+                      <div className="form-text">
+                        Tip: use <em>Open List</em> to show the LIST page in the preview before picking.
+                      </div>
+                    </div>
+
+                    {/* Title (list) */}
                     <div className="col-12">
                       <label className="form-label">
                         Title CSS Selector (list) <Info title="Matches each series title; ideally the anchor element"/>
@@ -793,18 +837,16 @@ export default function SourceForm({
                         <input className="form-control"
                           value={form.title_selector}
                           onChange={(e)=>{ setData('title_selector', e.target.value); scheduleTest(); }} />
-                        <button type="button"
-                          className={`btn ${pickingField==='title_selector'?'btn-primary':'btn-outline-primary'}`}
+                        <PickerButton
+                          fieldKey="title_selector"
+                          mode="title"
                           disabled={!previewHtml}
-                          onClick={()=>{
-                            const next = pickingField==='title_selector' ? null : 'title_selector';
-                            setPickingField(next);
-                            postToIframe(next ? 'ou.setPick' : 'ou.clear', { mode:'title' });
-                          }}>
-                          {pickingField==='title_selector'?'Picking…':'Pick'}
-                        </button>
+                          title="Pick a title on the LIST page"
+                        />
                       </div>
                     </div>
+
+                    {/* Detail-page selectors */}
                     {SERIES_FIELD_DEFS.filter(f=>f.k!=='title_selector').map(f=>(
                       <div className="col-12" key={f.k}>
                         <label className="form-label">{f.label} <Info title={f.hint}/></label>
@@ -812,16 +854,12 @@ export default function SourceForm({
                           <input className="form-control"
                             value={form[f.k]||''}
                             onChange={(e)=>{ setData(f.k, e.target.value); scheduleTest(); }} />
-                          <button type="button"
-                            className={`btn ${pickingField===f.k?'btn-primary':'btn-outline-primary'}`}
+                          <PickerButton
+                            fieldKey={f.k}
+                            mode={f.role || 'title'}
                             disabled={!previewHtml}
-                            onClick={()=>{
-                              const next = pickingField===f.k ? null : f.k;
-                              setPickingField(next);
-                              postToIframe(next ? 'ou.setPick' : 'ou.clear', { mode:f.role || 'title' });
-                            }}>
-                            {pickingField===f.k?'Picking…':'Pick'}
-                          </button>
+                            title={`Pick: ${f.label}`}
+                          />
                         </div>
                       </div>
                     ))}
@@ -837,16 +875,12 @@ export default function SourceForm({
                             <input className="form-control"
                               value={form.title_selector}
                               onChange={(e)=>{ setData('title_selector', e.target.value); scheduleTest(); }} />
-                            <button type="button"
-                              className={`btn ${pickingField==='title_selector'?'btn-primary':'btn-outline-primary'}`}
+                            <PickerButton
+                              fieldKey="title_selector"
+                              mode="title"
                               disabled={!previewHtml}
-                              onClick={()=>{
-                                const next = pickingField==='title_selector' ? null : 'title_selector';
-                                setPickingField(next);
-                                postToIframe(next ? 'ou.setPick' : 'ou.clear', { mode:'title' });
-                              }}>
-                              {pickingField==='title_selector'?'Picking…':'Pick'}
-                            </button>
+                              title="Pick a title element"
+                            />
                           </div>
                         </div>
                       </>
@@ -858,69 +892,56 @@ export default function SourceForm({
                             <input className="form-control" placeholder="li.card, article, .item"
                               value={form.article_container}
                               onChange={(e)=>{ setData('article_container', e.target.value); scheduleTest(); }} />
-                            <button type="button"
-                              className={`btn ${pickingField==='article_container'?'btn-primary':'btn-outline-primary'}`}
+                            <PickerButton
+                              fieldKey="article_container"
+                              mode="container"
                               disabled={!previewHtml}
-                              onClick={()=>{
-                                const next = pickingField==='article_container' ? null : 'article_container';
-                                setPickingField(next);
-                                postToIframe(next ? 'ou.setPick' : 'ou.clear', { mode:'container' });
-                              }}>
-                              {pickingField==='article_container'?'Picking…':'Pick'}
-                            </button>
+                              title="Pick the container for one item"
+                            />
                           </div>
                         </div>
+
                         <div className="col-12">
                           <label className="form-label">Link *</label>
                           <div className="input-group">
                             <input className="form-control" placeholder="a, a.title, a.card-link"
                               value={form.link_selector}
                               onChange={(e)=>{ setData('link_selector', e.target.value); scheduleTest(); }} />
-                            <button type="button"
+                            <button
+                              type="button"
                               className={`btn ${pickingField==='link_selector'?'btn-primary':'btn-outline-primary'}`}
                               disabled={!previewHtml || !form.article_container}
-                              title={!form.article_container ? 'Pick container first' : undefined}
+                              title={!form.article_container ? 'Pick container first' : 'Pick the link inside the container'}
                               onClick={()=>{
                                 const next = pickingField==='link_selector' ? null : 'link_selector';
                                 setPickingField(next);
-                                if(next){
+                                if (next) {
                                   postToIframe('ou.setContext', { selector: form.article_container });
                                   postToIframe('ou.setPick', { mode:'link' });
                                   postToIframe('ou.highlight', { role:'link', selector: form.article_container + ' a' });
-                                }else{
+                                } else {
                                   postToIframe('ou.clear',{});
                                 }
-                              }}>
+                              }}
+                            >
                               {pickingField==='link_selector'?'Picking…':'Pick'}
                             </button>
                           </div>
                         </div>
-                        {[
-                          {k:'date_selector',  label:'Date',  hint:'(optional) date text'},
-                          {k:'author_selector',label:'Author',hint:'(optional) group/author'},
-                        ].map(f=>(
+
+                        {[{k:'date_selector',label:'Date',hint:'(optional) date text'},{k:'author_selector',label:'Author',hint:'(optional) group/author'}].map(f=>(
                           <div className="col-12" key={f.k}>
                             <label className="form-label">{f.label} <Info title={f.hint}/></label>
                             <div className="input-group">
                               <input className="form-control"
                                 value={form[f.k]||''}
                                 onChange={(e)=>{ setData(f.k, e.target.value); scheduleTest(); }} />
-                              <button type="button"
-                                className={`btn ${pickingField===f.k?'btn-primary':'btn-outline-primary'}`}
+                              <PickerButton
+                                fieldKey={f.k}
+                                mode={f.k.startsWith('date') ? 'date' : 'author'}
                                 disabled={!previewHtml || !manualGateOK}
-                                title={!manualGateOK ? 'Pick container & link first' : undefined}
-                                onClick={()=>{
-                                  const next = pickingField===f.k ? null : f.k;
-                                  setPickingField(next);
-                                  if(next){
-                                    postToIframe('ou.setContext', { selector: form.article_container });
-                                    postToIframe('ou.setPick', { mode: f.k.startsWith('date')?'date':'author' });
-                                  } else {
-                                    postToIframe('ou.clear',{});
-                                  }
-                                }}>
-                                {pickingField===f.k?'Picking…':'Pick'}
-                              </button>
+                                title={!manualGateOK ? 'Pick container & link first' : `Pick: ${f.label}`}
+                              />
                             </div>
                           </div>
                         ))}
@@ -971,9 +992,17 @@ export default function SourceForm({
                 </div>
                 <div className="col-md-4">
                   <label className="form-label">Next link selector</label>
-                  <input className="form-control" placeholder=".pagination a.next"
-                    value={form.next_link_selector}
-                    onChange={(e)=>setData('next_link_selector', e.target.value)} />
+                  <div className="input-group">
+                    <input className="form-control" placeholder=".pagination a.next"
+                      value={form.next_link_selector}
+                      onChange={(e)=>setData('next_link_selector', e.target.value)} />
+                    <PickerButton
+                      fieldKey="next_link_selector"
+                      mode="next"
+                      disabled={!previewHtml}
+                      title="Pick the Next pagination link on the listing page"
+                    />
+                  </div>
                 </div>
                 <div className="col-md-4">
                   <label className="form-label">Page URL template</label>
