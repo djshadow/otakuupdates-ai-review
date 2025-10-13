@@ -34,5 +34,9 @@ return [
             'channel' => env('SLACK_BOT_USER_DEFAULT_CHANNEL'),
         ],
     ],
+    'renderer' => [
+        'base_url' => env('RENDERER_URL', 'http://127.0.0.1:3030'),
+        'timeout'  => (int) env('RENDERER_TIMEOUT', 20000),
+    ],
 
 ];
