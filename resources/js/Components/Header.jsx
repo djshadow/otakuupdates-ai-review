@@ -1,9 +1,35 @@
+// resources/js/Components/Header.jsx
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import * as bootstrap from 'bootstrap';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faSignInAlt } from '@fortawesome/free-solid-svg-icons';
-import { useTheme } from '@/hooks/useTheme'; // your custom hook
+import { useTheme } from '@/hooks/useTheme';
+import SeriesLinksMenu from "@/Components/SeriesLinksMenu";
+import SearchBox from '@/Components/SearchBox';
+
+// --- Ziggy-safe route helpers ---
+function hasZiggyRoute(name) {
+  try {
+    if (typeof route === 'function' && typeof route().has === 'function') {
+      return route().has(name);
+    }
+    // fallback: check global Ziggy object if present
+    if (typeof Ziggy !== 'undefined' && Ziggy?.namedRoutes) {
+      return Object.prototype.hasOwnProperty.call(Ziggy.namedRoutes, name);
+    }
+  } catch (_) {}
+  return false;
+}
+
+function safeRoute(name, params = {}, fallback = '#') {
+  try {
+    if (typeof route === 'function' && hasZiggyRoute(name)) {
+      return route(name, params);
+    }
+  } catch (_) {}
+  return fallback;
+}
 
 export default function Header() {
   const { props } = usePage();
@@ -13,7 +39,7 @@ export default function Header() {
   const { theme, setTheme } = useTheme();
   const [animationClass, setAnimationClass] = useState('');
 
-  // If theme=auto, check prefers-color-scheme to decide effective
+  // Effective theme for auto
   const effectiveTheme = useMemo(() => {
     if (theme === 'auto') {
       return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -21,64 +47,56 @@ export default function Header() {
     return theme;
   }, [theme]);
 
-  // On mount, initialize Bootstrap tooltips
+  // Init tooltips
   useEffect(() => {
     const tooltipTriggerList = Array.from(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
-    tooltipTriggerList.forEach((el) => {
-      new bootstrap.Tooltip(el);
-    });
+    tooltipTriggerList.forEach((el) => { new bootstrap.Tooltip(el); });
   }, []);
 
-  // We want to cycle: auto -> light -> dark -> auto ...
+  // Cycle theme
   const themeOrder = ['auto', 'light', 'dark'];
   function cycleTheme() {
     const currentIndex = themeOrder.indexOf(theme);
-    const nextIndex = (currentIndex + 1) % themeOrder.length;
-    const nextTheme = themeOrder[nextIndex];
-
-    // Add animation classes for sunrise / moon-fall
-    if (nextTheme === 'light') {
-      setAnimationClass('sun-rise');
-    } else if (nextTheme === 'dark') {
-      setAnimationClass('moon-fall');
-    } else {
-      // nextTheme === 'auto'
-      setAnimationClass('');
-    }
-
+    const nextTheme = themeOrder[(currentIndex + 1) % themeOrder.length];
+    setAnimationClass(nextTheme === 'light' ? 'sun-rise' : nextTheme === 'dark' ? 'moon-fall' : '');
     localStorage.setItem('theme', nextTheme);
     setTheme(nextTheme);
   }
+
+  // --- Paths with Ziggy-safe fallbacks ---
+  const homePath    = safeRoute('Home', {}, '/');
+  const portalPath  = safeRoute('portal.index', {}, '/portal');
+  const searchPath  = safeRoute('search.index', {}, '/search');           // <-- your search route fallback
+  const finderPath  = safeRoute('series.finder', {}, '/series-finder');   // <-- finder fallback
+
+  const loginPath   = safeRoute('login',
+    { redirect: (typeof window !== 'undefined' ? window.location.href : '/') },
+    '/login'
+  );
+  const logoutPath  = safeRoute('logout', {}, '/logout');
+  const profilePath = user
+    ? safeRoute('user.show', { user: user.id, slug: user.slug }, `/users/${user?.id}`)
+    : '#';
+  const settingsPath = safeRoute('profile.edit', {}, '/profile');
+
+  const searchTypes = ['anime', 'manga', 'novel', 'drama', 'group'];
 
   return (
     <header className="navbar-light header-sticky">
       <nav className="navbar navbar-expand-xl">
         <div className="container">
-          {/* Logo: Conditionally display the light or dark logo */}
-          <Link className="navbar-brand" href={route('Home')}>
+          {/* Logo */}
+          <Link className="navbar-brand" href={homePath}>
             {effectiveTheme === 'light' ? (
-              <img
-                className={`navbar-brand-item ${animationClass}`}
-                src="/images/logo.png"
-                alt="logo"
-              />
+              <img className={`navbar-brand-item ${animationClass}`} src="/images/logo.png" alt="logo" />
             ) : effectiveTheme === 'dark' ? (
-              <img
-                className={`navbar-brand-item ${animationClass}`}
-                src="/images/logo-light.png"
-                alt="logo"
-              />
+              <img className={`navbar-brand-item ${animationClass}`} src="/images/logo-light.png" alt="logo" />
             ) : (
-              // If auto => default to same as 'light' or show a special if you want
-              <img
-                className={`navbar-brand-item ${animationClass}`}
-                src="/images/logo.png"
-                alt="logo"
-              />
+              <img className={`navbar-brand-item ${animationClass}`} src="/images/logo.png" alt="logo" />
             )}
           </Link>
 
-          {/* Navbar toggler */}
+          {/* Toggler */}
           <button
             className="navbar-toggler ms-auto ms-sm-0 p-0 p-sm-2"
             type="button"
@@ -89,14 +107,12 @@ export default function Header() {
             aria-label="Toggle navigation"
           >
             <span className="navbar-toggler-animation">
-              <span></span>
-              <span></span>
-              <span></span>
+              <span></span><span></span><span></span>
             </span>
             <span className="d-none d-sm-inline-block small">Menu</span>
           </button>
 
-          {/* Navbar links */}
+          {/* Nav */}
           <div className="navbar-collapse collapse" id="navbarCollapse">
             <ul className="navbar-nav navbar-nav-scroll me-auto">
               <li className="nav-item dropdown">
@@ -111,43 +127,27 @@ export default function Header() {
                   Forum
                 </Link>
                 <ul className="dropdown-menu" aria-labelledby="pagesMenu">
-                  <li>
-                    <Link className="dropdown-item" href="/forum">
-                      Forum
-                    </Link>
-                  </li>
+                  <li><Link className="dropdown-item" href="/forum">Forum</Link></li>
                 </ul>
               </li>
 
               <li className="nav-item">
-                <Link className="nav-link" href={route('portal.index')}>
-                  Translation Group Portal
-                </Link>
+                <Link className="nav-link" href={portalPath}>Translation Group Portal</Link>
               </li>
+
+              <SeriesLinksMenu />
             </ul>
 
             <ul className="nav flex-row align-items-center list-unstyled ms-xl-auto">
               {user ? (
                 <li className="nav-item ms-2 d-sm-block">
                   <div className="d-flex align-items-center">
-                    {/* User Avatar (not part of the dropdown) */}
                     {user.avatar ? (
-                      <img
-                        src={user.avatar}
-                        alt={user.name}
-                        className="rounded-circle"
-                        style={{ width: '32px', height: '32px', marginRight: '8px' }}
-                      />
+                      <img src={user.avatar} alt={user.name} className="rounded-circle" style={{ width: 32, height: 32, marginRight: 8 }} />
                     ) : (
-                      <img
-                        src="/images/default-avatar.png"
-                        alt="default avatar"
-                        className="rounded-circle"
-                        style={{ width: '32px', height: '32px', marginRight: '8px' }}
-                      />
+                      <img src="/images/default-avatar.png" alt="default avatar" className="rounded-circle" style={{ width: 32, height: 32, marginRight: 8 }} />
                     )}
 
-                    {/* Username dropdown */}
                     <div className="dropdown">
                       <button
                         className="btn btn-sm btn-outline-secondary dropdown-toggle"
@@ -159,29 +159,11 @@ export default function Header() {
                         {user.name}
                       </button>
                       <ul className="dropdown-menu" aria-labelledby="userDropdown">
+                        <li><Link className="dropdown-item" href={profilePath}>Public Profile</Link></li>
+                        <li><Link className="dropdown-item" href={settingsPath}>Account Settings</Link></li>
+                        <li><hr className="dropdown-divider" /></li>
                         <li>
-                          <Link
-                            className="dropdown-item"
-                            href={route('user.show', { user: user.id, slug: user.slug })}
-                          >
-                            Public Profile
-                          </Link>
-                        </li>
-                        <li>
-                          <Link className="dropdown-item" href={route('profile.edit')}>
-                            Account Settings
-                          </Link>
-                        </li>
-                        <li>
-                          <hr className="dropdown-divider" />
-                        </li>
-                        <li>
-                          <Link
-                            className="dropdown-item"
-                            href={route('logout')}
-                            method="post"
-                            as="button"
-                          >
+                          <Link className="dropdown-item" href={logoutPath} method="post" as="button">
                             Logout
                           </Link>
                         </li>
@@ -190,17 +172,10 @@ export default function Header() {
                   </div>
                 </li>
               ) : (
-                // Not logged in -> Show login link
                 <li className="nav-item ms-2 d-sm-block">
-                  <Link href={route('login', { redirect: window.location.href })} className="login-link">
+                  <Link href={loginPath} className="login-link">
                     <div className="login-icon-container">
-                      {/* Default icon */}
-                      <FontAwesomeIcon
-                        icon={faSignInAlt}
-                        className="login-icon-default"
-                        style={{ fontSize: '1.25rem' }}
-                      />
-                      {/* Hover icon (SVG) */}
+                      <FontAwesomeIcon icon={faSignInAlt} className="login-icon-default" style={{ fontSize: '1.25rem' }} />
                       <svg
                         aria-hidden="true"
                         focusable="false"
@@ -232,12 +207,11 @@ export default function Header() {
                 </li>
               )}
 
-              {/* Search Dropdown */}
+              {/* Search Dropdown → SearchBox */}
               <li className="nav-item dropdown nav-search me-2">
-                <a
-                  className="nav-link mb-0 py-0"
-                  role="button"
-                  href="#"
+                <button
+                  type="button"
+                  className="nav-link mb-0 py-0 btn btn-link"
                   id="navSearch"
                   data-bs-toggle="dropdown"
                   aria-expanded="false"
@@ -245,84 +219,23 @@ export default function Header() {
                   data-bs-display="static"
                 >
                   <i className="bi bi-search fs-5"></i>
-                </a>
+                </button>
                 <div
                   className="dropdown-menu dropdown-menu-end shadow rounded p-2"
                   aria-labelledby="navSearch"
+                  style={{ minWidth: 380, border: '1px solid rgba(0,0,0,.08)' }}
                 >
-                  <div className="ab_title">Search</div>
-                  <form
-                    className="input-group asearch"
-                    id="ajax-search-form"
-                    action="/search"
-                    method="get"
-                    autoComplete="off"
-                  >
-                    <input
-                      type="text"
-                      name="s"
-                      placeholder="Search ..."
-                      id="keyword"
-                      className="oksearchseries form-control border-primary"
-                    />
-                    <span
-                      className="search_menu_right btn btn-primary m-0"
-                      id="mybtn"
-                    >
-                      <i className="fa fa-search"></i>
-                    </span>
-                    <div className="w-search-submit">
-                      <div className="search_type">
-                        <span style={{ paddingRight: '36px' }}>
-                          <input
-                            type="radio"
-                            name="post_type"
-                            value="anime"
-                            defaultChecked
-                          />{' '}
-                          Anime
-                        </span>
-                        <span style={{ paddingRight: '36px' }}>
-                          <input type="radio" name="post_type" value="manga" />{' '}
-                          Manga
-                        </span>
-                        <span style={{ paddingRight: '36px' }}>
-                          <input type="radio" name="post_type" value="novel" />{' '}
-                          Novel
-                        </span>
-                        <span style={{ paddingRight: '36px' }}>
-                          <input type="radio" name="post_type" value="drama" />{' '}
-                          Drama
-                        </span>
-                        <span style={{ paddingRight: '36px' }}>
-                          <input type="radio" name="post_type" value="group" />{' '}
-                          Group
-                        </span>
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '13px',
-                          position: 'relative',
-                          top: '5px',
-                          display: 'inline',
-                          float: 'right',
-                        }}
-                      >
-                        <a href="/series-finder">Series Finder</a>
-                      </div>
-                    </div>
-                  </form>
-                  <div
-                    className="search_result"
-                    id="datafetch"
-                    style={{ display: 'none' }}
-                  >
-                    {/* Search results will be displayed here */}
-                  </div>
+                  <SearchBox
+                    actionPath={searchPath}
+                    finderHref={finderPath}
+                    initialQuery=""
+                    initialType="anime"
+                    types={searchTypes}
+                  />
                 </div>
               </li>
 
-              {/* Single Theme Toggle Button (cycles auto/light/dark) */}
+              {/* Theme toggle */}
               <li className="nav-item dropdown ms-3">
                 <button
                   type="button"
@@ -333,40 +246,22 @@ export default function Header() {
                   data-bs-title="Toggle Theme"
                 >
                   {effectiveTheme === 'light' ? (
-                    // LIGHT = SUN
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="16"
-                      height="16"
-                      fill="currentColor"
-                      className={`bi bi-sun fa-fw mode-switch ${animationClass}`}
-                      viewBox="0 0 16 16"
-                    >
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
+                      fill="currentColor" className={`bi bi-sun fa-fw mode-switch ${animationClass}`}
+                      viewBox="0 0 16 16">
                       <path d="M8 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6m0 1a4 4 0 1 0 0-8 4 4 0 0 0 0 8M8 0a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 0m0 13a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 13m8-5a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2a.5.5 0 0 1 .5.5M3 8a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2A.5.5 0 0 1 3 8m10.657-5.657a.5.5 0 0 1 0 .707l-1.414 1.415a.5.5 0 1 1-.707-.708l1.414-1.414a.5.5 0 0 1 .707 0m-9.193 9.193a.5.5 0 0 1 0 .707L3.05 13.657a.5.5 0 0 1-.707-.707l1.414-1.414a.5.5 0 0 1 .707 0m9.193 2.121a.5.5 0 0 1-.707 0l-1.414-1.414a.5.5 0 0 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .707M4.464 4.465a.5.5 0 0 1-.707 0L2.343 3.05a.5.5 0 1 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .708" />
                     </svg>
                   ) : effectiveTheme === 'dark' ? (
-                    // DARK = MOON
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="16"
-                      height="16"
-                      fill="currentColor"
-                      className={`bi bi-moon-stars fa-fw mode-switch ${animationClass}`}
-                      viewBox="0 0 16 16"
-                    >
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
+                      fill="currentColor" className={`bi bi-moon-stars fa-fw mode-switch ${animationClass}`}
+                      viewBox="0 0 16 16">
                       <path d="M6 .278a.77.77 0 0 1 .08.858 7.2 7.2 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277q.792-.001 1.533-.16a.79.79 0 0 1 .81.316.73.73 0 0 1-.031.893A8.35 8.35 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.266 2.114 1.312 5.124.06A.75.75 0 0 1 6 .278M4.858 1.311A7.27 7.27 0 0 0 1.025 7.71c0 4.02 3.279 7.276 7.319 7.276a7.32 7.32 0 0 0 5.205-2.162q-.506.063-1.029.063c-4.61 0-8.343-3.714-8.343-8.29 0-1.167.242-2.278.681-3.286" />
                       <path d="M10.794 3.148a.217.217 0 0 1 .412 0l.387 1.162c.173.518.579.924 1.097 1.097l1.162.387a.217.217 0 0 1 0 .412l-1.162.387a1.73 1.73 0 0 0-1.097 1.097l-.387 1.162a.217.217 0 0 1-.412 0l-.387-1.162A1.73 1.73 0 0 0 9.31 6.593l-1.162-.387a.217.217 0 0 1 0-.412l1.162-.387a1.73 1.73 0 0 0 1.097-1.097zM13.863.099a.145.145 0 0 1 .274 0l.258.774c.115.346.386.617.732.732l.774.258a.145.145 0 0 1 0 .274l-.774.258a1.16 1.16 0 0 0-.732.732l-.258.774a.145.145 0 0 1-.274 0l-.258-.774a1.16 1.16 0 0 0-.732-.732l-.774-.258a.145.145 0 0 1 0-.274l.774-.258c.346-.115.617-.386.732-.732z" />
                     </svg>
                   ) : (
-                    // AUTO = Circle-half icon
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="16"
-                      height="16"
-                      fill="currentColor"
-                      className={`bi bi-circle-half fa-fw mode-switch ${animationClass}`}
-                      viewBox="0 0 16 16"
-                    >
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
+                      fill="currentColor" className={`bi bi-circle-half fa-fw mode-switch ${animationClass}`}
+                      viewBox="0 0 16 16">
                       <path d="M8 15A7 7 0 1 0 8 1v14zm0 1A8 8 0 1 1 8 0a8 8 0 0 1 0 16z" />
                     </svg>
                   )}

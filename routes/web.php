@@ -226,6 +226,17 @@ Route::get('/latest-series', [LatestSeriesController::class, 'index'])
 Route::get('/recommendation-lists', [RecommendationController::class, 'index'])
     ->name('series.recommendations');
 
+
+// Live suggestions (series + groups)
+Route::get('/api/search/suggest', [\App\Http\Controllers\SearchController::class, 'suggest'])
+    ->name('api.search.suggest');
+
+
+Route::get('/groups', [GroupController::class, 'index'])->name('groups.index');
+// (Your show route too, if needed)
+Route::get('/group/{group:slug}', [GroupController::class, 'show'])->name('group.show');
+
+
 /*
  |------------------------------------------------------------------------------
  | Genre Index and Show

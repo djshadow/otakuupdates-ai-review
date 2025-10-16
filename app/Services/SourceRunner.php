@@ -9,119 +9,108 @@ use App\Models\Genre;
 use App\Models\Tag;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Symfony\Component\DomCrawler\Crawler;
 
 class SourceRunner
 {
-    /**
-     * Run one source (either "releases" or "series").
-     *
-     * Rules keys consumed here (all optional):
-     * - rules.max_items:            items per run (default 20)
-     * - rules.desired_total:        series-only, cumulative target across runs
-     * - rules.auto_pause_when_done: (series) set active=false when desired_total is reached
-     * - rules.progressive_backfill: when true, remember next page in rules.crawl_state.next_url
-     * - rules.pages_per_run:        page budget per run when progressive_backfill=true (default 1)
-     * - rules.fields_selectors:     selectors used by extractors
-     */
     public function run(int $sourceId): int
     {
         $source = FeedSource::findOrFail($sourceId);
-        if (!$source->active) return 0;
+        if (!$source->active) {
+            Log::info('SourceRunner: source inactive, skipping', ['source_id' => $source->id]);
+            return 0;
+        }
 
         $rules    = (array) ($source->rules ?? []);
         $maxItems = (int) ($rules['max_items'] ?? 20);
         if ($maxItems <= 0) $maxItems = 20;
 
-        // SERIES: honor desired_total before doing any work
+        Log::info('SourceRunner: start', [
+            'source_id' => $source->id,
+            'target'    => $source->target ?? 'releases',
+            'max_items' => $maxItems,
+            'kind'      => $source->kind,
+            'url'       => $source->url,
+        ]);
+
         if (($source->target ?? 'releases') === 'series') {
-            $state         = (array) ($rules['crawl_state'] ?? []);
-            $importedSoFar = (int) ($state['imported_total'] ?? 0);
-            $desiredTotal  = (int) ($rules['desired_total'] ?? 0);
+            $state        = (array) ($rules['crawl_state'] ?? []);
+            $importedSoFar= (int) ($state['imported_total'] ?? 0);
+            $desiredTotal = (int) ($rules['desired_total'] ?? 0);
 
             if ($desiredTotal > 0 && $importedSoFar >= $desiredTotal) {
+                Log::info('SourceRunner: desired_total already reached', [
+                    'source_id' => $source->id, 'imported_total' => $importedSoFar, 'desired_total' => $desiredTotal
+                ]);
                 if (!empty($rules['auto_pause_when_done'])) {
                     $source->forceFill(['active' => false])->saveQuietly();
+                    Log::info('SourceRunner: auto-paused source after desired_total', ['source_id' => $source->id]);
                 }
                 $this->touchLastFetched($source);
                 return 0;
             }
 
-            $result = $this->runSeries($source, $maxItems);
-
-            // After run, if we hit desired_total, optionally auto-pause
-            $freshRules = (array) ($source->fresh()->rules ?? []);
-            $freshState = (array) ($freshRules['crawl_state'] ?? []);
-            $imported   = (int) ($freshState['imported_total'] ?? 0);
-            $desired    = (int) ($freshRules['desired_total'] ?? 0);
-            if ($desired > 0 && $imported >= $desired && !empty($freshRules['auto_pause_when_done'])) {
-                $source->forceFill(['active' => false])->saveQuietly();
-            }
-
-            return $result;
-        }
-
-        // ---------------- RELEASES path ----------------
-        $nextUrl = null; // filled by collectHtml() when progressive_backfill is on
-        $items = $source->kind === 'rss'
-            ? $this->collectRss($source, $maxItems)
-            : $this->collectHtml($source, $maxItems, $nextUrl);
-
-        $count = 0;
-        foreach ($items as $it) {
-            $url   = $it['url'];
-            $title = $it['title'] ?: '(untitled)';
-            $when  = $it['published_at']; // Carbon|string|null
-
-            $release = Release::updateOrCreate(
-                ['feed_source_id' => $source->id, 'url' => $url],
-                [
-                    'series_id'     => $source->series_id,
-                    'group_id'      => $source->group_id,
-                    'release_label' => $title,
-                    'published_at'  => $when instanceof Carbon ? $when : ($when ?: null),
-                    'status'        => $source->auto_approve ? 'approved' : 'pending',
-                ]
-            );
-
             try {
-                app(\App\Services\ReleasePublisher::class)->publish($release);
+                $result = $this->runSeries($source, $maxItems);
+                Log::info('SourceRunner: series run finished', ['source_id' => $source->id, 'imported_now' => $result]);
+                return $result;
             } catch (\Throwable $e) {
-                // swallow; publish failures shouldn't crash the runner
+                Log::error('SourceRunner: series run crashed', ['source_id' => $source->id, 'error' => $e->getMessage()]);
+                return 0;
             }
-
-            $count++;
-            if ($count >= $maxItems) break;
         }
 
-        // Persist progressive pointer for releases
-        if (!empty($rules['progressive_backfill'])) {
-            if ($nextUrl) {
-                $rules['crawl_state']['next_url'] = $nextUrl;
-            } else {
-                unset($rules['crawl_state']['next_url']);
-            }
-            $source->forceFill(['rules' => $rules])->saveQuietly();
-        }
+        try {
+            $items = $source->kind === 'rss'
+                ? $this->collectRss($source, $maxItems)
+                : $this->collectHtml($source, $maxItems);
 
-        $this->touchLastFetched($source);
-        return $count;
+            Log::info('Releases: collected items', ['source_id' => $source->id, 'count' => count($items)]);
+
+            $count = 0;
+            foreach ($items as $it) {
+                $url   = $it['url'];
+                $title = $it['title'] ?: '(untitled)';
+                $when  = $it['published_at'];
+
+                $release = Release::updateOrCreate(
+                    ['feed_source_id' => $source->id, 'url' => $url],
+                    [
+                        'series_id'     => $source->series_id,
+                        'group_id'      => $source->group_id,
+                        'release_label' => $title,
+                        'published_at'  => $when instanceof Carbon ? $when : ($when ?: null),
+                        'status'        => $source->auto_approve ? 'approved' : 'pending',
+                    ]
+                );
+
+                try {
+                    app(\App\Services\ReleasePublisher::class)->publish($release);
+                } catch (\Throwable $e) {
+                    Log::warning('Releases: publish failed', [
+                        'source_id' => $source->id, 'url' => $url, 'error' => $e->getMessage()
+                    ]);
+                }
+
+                $count++;
+                if ($count >= $maxItems) break;
+            }
+
+            $this->touchLastFetched($source);
+            Log::info('Releases: run summary', ['source_id' => $source->id, 'saved' => $count]);
+            return $count;
+        } catch (\Throwable $e) {
+            Log::error('Releases: collection crashed', ['source_id' => $source->id, 'error' => $e->getMessage()]);
+            $this->touchLastFetched($source);
+            return 0;
+        }
     }
 
-    /* =====================================================================
-     | SERIES PIPELINE (multi-page list -> many details, batching + resume)
-     * ===================================================================== */
+    /* ===================================================================== */
 
-    /**
-     * Series pipeline:
-     * - obey rules.max_items (items per run) & rules.batch_size (series-only cap)
-     * - obey rules.desired_total cumulative target
-     * - resume using crawl_state.cursor & crawl_state.seen
-     * - progressive paging via crawl_state.next_url when rules.progressive_backfill=true
-     */
     protected function runSeries(FeedSource $source, int $maxItems): int
     {
         $rules   = (array) ($source->rules ?? []);
@@ -130,236 +119,252 @@ class SourceRunner
         $rpm     = (int) ($source->rpm ?? 0);
         $delayMs = $rpm > 0 ? (int) ceil(60000 / $rpm) : 0;
 
-        // Per-run limits
         $batchSize = (int) data_get($rules, 'batch_size', 50);
         if ($batchSize <= 0) $batchSize = 50;
-
-        // Effective per-run count = min(batch_size, max_items)
         $perRun = (int) min($batchSize, max(1, $maxItems));
 
-        // Desired total (cumulative) handling
-        $state         = (array) data_get($rules, 'crawl_state', []);
-        $cursor        = (int) ($state['cursor'] ?? 0);
-        $seen          = (array) ($state['seen'] ?? []);             // set of url-hashes processed
-        $importedSoFar = (int) ($state['imported_total'] ?? 0);
-        $desiredTotal  = (int) ($rules['desired_total'] ?? 0);
+        // ---- new paging batch controls
+        $pagesPerBatch   = max(1, (int) data_get($rules, 'pages_per_batch', 50));
+        $rescanFirst     = (bool) data_get($rules, 'rescan_first_window', true);
+        $estPerPage      = max(1, (int) data_get($rules, 'estimate_per_page', 25)); // NU ≈25
+        $maxTotalPages   = max(1, (int) ($source->backfill_max_pages ?? 1)); // set this high for large sites
+
+        $state           = (array) data_get($rules, 'crawl_state', []);
+        $cursor          = (int) ($state['cursor'] ?? 0);
+        $seen            = (array) ($state['seen'] ?? []);
+        $importedSoFar   = (int) ($state['imported_total'] ?? 0);
+        $batchStart      = (int) max(1, (int) ($state['batch_start'] ?? 1)); // 1-based start page for the moving window
+
+        $desiredTotal    = (int) ($rules['desired_total'] ?? 0);
         if ($desiredTotal > 0) {
             $remaining = max(0, $desiredTotal - $importedSoFar);
-            if ($remaining <= 0) {
-                $this->touchLastFetched($source);
-                return 0;
-            }
             $perRun = (int) min($perRun, $remaining);
-            if ($perRun <= 0) {
-                $this->touchLastFetched($source);
-                return 0;
-            }
+            if ($perRun <= 0) { $this->touchLastFetched($source); return 0; }
         }
 
-        // 1) Collect a window of entries (listing pages, possibly multiple)
-        $maxFetch = max($perRun * 4, $maxItems ?: 200);  // conservative prefetch
-        $nextUrl  = null; // will be filled by seriesCollectEntriesPaginated()
-        $entries  = $this->seriesCollectEntriesPaginated($source, $fields, $rules, $maxFetch, $delayMs, $nextUrl);
+        Log::info('Series: run params', [
+            'source_id' => $source->id,
+            'per_run'   => $perRun,
+            'rpm'       => $rpm,
+            'pages_per_batch' => $pagesPerBatch,
+            'batch_start'     => $batchStart,
+            'rescan_first'    => $rescanFirst,
+            'max_total_pages' => $maxTotalPages,
+        ]);
 
-        if (empty($entries)) {
-            // still store/clear next_url so we keep walking pages across runs
-            if (!empty($rules['progressive_backfill'])) {
-                if ($nextUrl) $rules['crawl_state']['next_url'] = $nextUrl;
-                else unset($rules['crawl_state']['next_url']);
-                $source->forceFill(['rules' => $rules])->saveQuietly();
-            }
-            $this->touchLastFetched($source);
-            return 0;
-        }
+        // compute how many entries to collect for a page batch (don’t rely on max_items)
+        $entriesCapPerBatch = min(100000, $pagesPerBatch * $estPerPage);
 
         $hash = fn ($url) => sha1($url);
-
-        // 2) Prefer fresh items at the top (window = perRun)
-        $toProcess = [];
-        $topWindow = min($perRun, count($entries));
-        for ($i = 0; $i < $topWindow; $i++) {
-            $h = $hash($entries[$i]['url']);
-            if (!isset($seen[$h])) {
-                $toProcess[] = $entries[$i];
-                if (count($toProcess) >= $perRun) break;
-            }
-        }
-
-        // 3) If still short, fill from cursor
-        $processedFromCursor = 0;
-        if (count($toProcess) < $perRun) {
-            $i = max(0, $cursor);
-            while ($i < count($entries) && count($toProcess) < $perRun) {
-                $e = $entries[$i];
-                $h = $hash($e['url']);
-                if (!isset($seen[$h])) {
-                    // Avoid duplicates in toProcess
-                    $exists = false;
-                    foreach ($toProcess as $tp) {
-                        if ($tp['url'] === $e['url']) { $exists = true; break; }
-                    }
-                    if (!$exists) {
-                        $toProcess[] = $e;
-                        $processedFromCursor++;
-                    }
-                }
-                $i++;
-            }
-        }
-
-        if (empty($toProcess)) {
-            // even if nothing to process, carry forward pagination pointer
-            if (!empty($rules['progressive_backfill'])) {
-                if ($nextUrl) $rules['crawl_state']['next_url'] = $nextUrl;
-                else unset($rules['crawl_state']['next_url']);
-                $source->forceFill(['rules' => $rules])->saveQuietly();
-            }
-            $this->touchLastFetched($source);
-            return 0;  // nothing new to process
-        }
-
-        // 4) Visit detail pages & persist Series
         $succeeded = 0;
-        foreach ($toProcess as $entry) {
-            try {
-                $data = $this->seriesScrapeDetail($entry['url'], $fields, $rules, $entry['title']);
-                if ($this->persistSeries($data, $source)) {
-                    $succeeded++;
-                }
-                $seen[$hash($entry['url'])] = 1; // mark processed for this source
-            } catch (\Throwable $ex) {
-                // skip this entry on failure
+
+        // Step A: always re-scan 1..pagesPerBatch for newly appeared items (fast delta on the hottest pages)
+        if ($rescanFirst) {
+            $entries = $this->seriesCollectEntriesPaginated(
+                $source, $fields, $rules, $entriesCapPerBatch, $delayMs,
+                /*startPage*/ 1,
+                /*limitPages*/ $pagesPerBatch
+            );
+
+            $succeeded += $this->processEntriesList($entries, $perRun, $seen, $hash, $fields, $rules, $source, $delayMs);
+            if ($succeeded > 0) {
+                // Found new stuff in the hot window; keep batch_start at 1 so next run re-checks early pages again
+                $rules['crawl_state'] = [
+                    'cursor'         => 0,
+                    'seen'           => $seen,
+                    'updated_at'     => now()->toIso8601String(),
+                    'imported_total' => (int) ($importedSoFar + $succeeded),
+                    'batch_start'    => 1,
+                ];
+                $source->forceFill(['rules' => $rules])->saveQuietly();
+                $this->touchLastFetched($source);
+                Log::info('Series: run summary', [
+                    'source_id' => $source->id,
+                    'attempted' => min(count($entries), $perRun),
+                    'succeeded' => $succeeded,
+                    'batch_start' => 1,
+                    'imported_total' => $rules['crawl_state']['imported_total'],
+                ]);
+                return $succeeded;
             }
-
-            if ($delayMs) usleep($delayMs * 1000);
         }
 
-        // 5) Update resume state (cursor/seen/imported_total + next_url)
-        if (empty($toProcess) || ($succeeded === 0 && $processedFromCursor > 0)) {
-            $cursor = min($cursor + $processedFromCursor, max(0, count($entries) - 1));
-        }
-        if (count($seen) > 10000) {
-            // trim old seen entries to cap memory (keep most recent ~8000)
-            $seen = array_slice($seen, -8000, null, true);
+        // Step B: nothing new on the first window; walk the next batch window
+        $entries = $this->seriesCollectEntriesPaginated(
+            $source, $fields, $rules, $entriesCapPerBatch, $delayMs,
+            /*startPage*/ $batchStart,
+            /*limitPages*/ $pagesPerBatch
+        );
+
+        $newHere = $this->processEntriesList($entries, $perRun, $seen, $hash, $fields, $rules, $source, $delayMs);
+        $succeeded += $newHere;
+
+        // advance window only if we didn't find new in this batch (so we keep sweeping until we find something)
+        if ($newHere === 0) {
+            $batchStart += $pagesPerBatch;
+            if ($batchStart > $maxTotalPages) $batchStart = 1; // wrap
         }
 
+        // Persist crawl_state
         $rules['crawl_state'] = [
-            'cursor'        => $cursor,
-            'seen'          => $seen,
-            'updated_at'    => now()->toIso8601String(),
-            'imported_total'=> (int) ($importedSoFar + $succeeded), // cumulative successes
+            'cursor'         => 0,
+            'seen'           => (count($seen) > 10000) ? array_slice($seen, -8000, null, true) : $seen,
+            'updated_at'     => now()->toIso8601String(),
+            'imported_total' => (int) ($importedSoFar + $succeeded),
+            'batch_start'    => $batchStart,
         ];
-        if (!empty($rules['progressive_backfill'])) {
-            if ($nextUrl) $rules['crawl_state']['next_url'] = $nextUrl;
-            else unset($rules['crawl_state']['next_url']);
-        }
-
         $source->forceFill(['rules' => $rules])->saveQuietly();
         $this->touchLastFetched($source);
 
-        // If target reached now, optionally pause
+        // auto-pause on desired_total
         $desiredTotal = (int) ($rules['desired_total'] ?? 0);
         if ($desiredTotal > 0 && $rules['crawl_state']['imported_total'] >= $desiredTotal) {
             if (!empty($rules['auto_pause_when_done'])) {
                 $source->forceFill(['active' => false])->saveQuietly();
+                Log::info('Series: desired_total reached, auto-paused', [
+                    'source_id' => $source->id,
+                    'imported_total' => $rules['crawl_state']['imported_total'],
+                ]);
             }
         }
+
+        Log::info('Series: run summary', [
+            'source_id' => $source->id,
+            'attempted' => min(count($entries), $perRun),
+            'succeeded' => $succeeded,
+            'batch_start' => $batchStart,
+            'imported_total' => $rules['crawl_state']['imported_total'],
+        ]);
 
         return $succeeded;
     }
 
-    /**
-     * Crawl listing pages and collect entries (url + title) in encounter order.
-     * Progressive behavior:
-     *  - Start from rules.crawl_state.next_url when progressive_backfill is enabled
-     *  - Only visit rules.pages_per_run pages (default 1)
-     *  - Return the next page URL pointer via $nextUrl for the next run
-     */
     protected function seriesCollectEntriesPaginated(
         FeedSource $source,
         array $fields,
         array $rules,
         int $maxEntries,
         int $delayMs,
-        ?string &$nextUrl = null
+        int $startPage = 1,
+        ?int $limitPages = null
     ): array {
         $startUrl = $source->url;
-        if (!empty($rules['progressive_backfill']) && !empty($rules['crawl_state']['next_url'])) {
-            $startUrl = (string) $rules['crawl_state']['next_url'];
-        }
-
         $paging   = (string) ($source->paging_mode ?? '');
         $nextSel  = (string) ($source->next_link_selector ?? '');
         $pageTpl  = (string) ($source->page_url_template ?? '');
-
-        // Page budget
         $maxPages = (int) ($source->backfill_max_pages ?? 1);
-        if (!empty($rules['progressive_backfill'])) {
-            $maxPages = max(1, (int) ($rules['pages_per_run'] ?? 1));
-        }
 
         $collected = [];
         $seenPages = [];
-        $queue     = [$startUrl];
-        $page      = 0;
+        $pagesDone = 0;
+        $targetPages = $limitPages ? max(1, $limitPages) : $maxPages;
 
-        // walk pages
-        while (!empty($queue) && $page < max(1, $maxPages) && count($collected) < $maxEntries) {
-            $url = array_shift($queue);
-            if (!$url || isset($seenPages[$url])) {
-                $page++;
-                continue;
-            }
-            $seenPages[$url] = true;
+        // Preferred path: template paging lets us jump straight to any page window
+        if ($paging === 'template' && $pageTpl) {
+            $end = min($startPage + $targetPages - 1, max(1, $maxPages));
+            for ($p = $startPage; $p <= $end; $p++) {
+                $url = $this->absolutize($startUrl, str_replace(['{page}','{i}'], (string)$p, $pageTpl));
+                if (isset($seenPages[$url])) continue;
+                $seenPages[$url] = true;
 
-            $crawler = $this->fetchCrawler($url, $rules);
-            $foundEntries = $this->extractListEntries($crawler, $url, $fields, $rules, $maxEntries - count($collected));
-
-            // include/exclude URL filters
-            $foundEntries = array_values(array_filter($foundEntries, fn ($e) => $this->urlPassesRules($e['url'] ?? '', $rules)));
-
-            // merge without duplicates
-            foreach ($foundEntries as $e) {
-                $u = $e['url'];
-                $dup = false;
-                foreach ($collected as $c) { if ($c['url'] === $u) { $dup = true; break; } }
-                if (!$dup) {
-                    $collected[] = $e;
+                try {
+                    $crawler = $this->fetchCrawler($url, $rules);
+                } catch (\Throwable $e) {
+                    Log::warning('Series list page fetch failed', ['source_id' => $source->id, 'page' => $p, 'url' => $url, 'error' => $e->getMessage()]);
+                    if ($delayMs) usleep($delayMs * 1000);
+                    continue;
                 }
+
+                $found = $this->extractListEntries($crawler, $url, $fields, $rules, $maxEntries - count($collected));
+                $found = array_values(array_filter($found, fn ($e) => $this->urlPassesRules(($e['url'] ?? ''), $rules)));
+
+                foreach ($found as $e) {
+                    $u = $e['url'] ?? '';
+                    if ($u === '') continue;
+                    $dup = false;
+                    foreach ($collected as $c) { if ($c['url'] === $u) { $dup = true; break; } }
+                    if (!$dup) $collected[] = $e;
+                    if (count($collected) >= $maxEntries) break;
+                }
+
+                Log::info('Series list page parsed', [
+                    'source_id'   => $source->id,
+                    'page'        => $p,
+                    'url'         => $url,
+                    'entries_now' => count($found),
+                    'total'       => count($collected),
+                    'next'        => ($p < $end) ? str_replace(['{page}','{i}'], (string)($p+1), $pageTpl) : null,
+                ]);
+
+                $pagesDone++;
                 if (count($collected) >= $maxEntries) break;
+                if ($delayMs) usleep($delayMs * 1000);
             }
 
-            // enqueue next page
-            if (count($collected) < $maxEntries) {
-                if ($paging === 'selector' && $nextSel) {
-                    try {
-                        $n = $crawler->filter($nextSel)->first();
-                        if ($n->count()) {
-                            $href = $n->attr('href') ?: $n->attr('data-href');
-                            if ($href) $queue[] = $this->absolutize($url, $href);
-                        }
-                    } catch (\Throwable $e) {}
-                } elseif ($paging === 'template' && $pageTpl) {
-                    $queue[] = $this->absolutize($url, str_replace(['{page}', '{i}'], (string) ($page + 2), $pageTpl));
-                }
-            }
+            return $collected;
+        }
 
-            $page++;
+        // Fallback (selector/unknown): start from the base and walk "next" links, skipping until we reach startPage
+        $url = $startUrl;
+        $currentPage = 1;
+        while ($currentPage < $startPage && $currentPage < $maxPages) {
+            try {
+                $crawler = $this->fetchCrawler($url, $rules);
+                $n = $crawler->filter($nextSel)->first();
+                if (!$n->count()) break;
+                $href = $n->attr('href') ?: $n->attr('data-href');
+                if (!$href) break;
+                $url = $this->absolutize($url, $href);
+                $currentPage++;
+            } catch (\Throwable $e) { break; }
             if ($delayMs) usleep($delayMs * 1000);
         }
 
-        // remember where to resume from in progressive mode
-        if (!empty($rules['progressive_backfill']) && !empty($queue)) {
-            $nextUrl = reset($queue); // next page to visit on next run
+        // Now collect the batch
+        while ($pagesDone < $targetPages && $currentPage <= $maxPages && count($collected) < $maxEntries) {
+            try {
+                $crawler = $this->fetchCrawler($url, $rules);
+            } catch (\Throwable $e) {
+                Log::warning('Series list page fetch failed', ['source_id' => $source->id, 'page' => $currentPage, 'url' => $url, 'error' => $e->getMessage()]);
+                break;
+            }
+
+            $found = $this->extractListEntries($crawler, $url, $fields, $rules, $maxEntries - count($collected));
+            $found = array_values(array_filter($found, fn ($e) => $this->urlPassesRules(($e['url'] ?? ''), $rules)));
+            foreach ($found as $e) {
+                $u = $e['url'] ?? '';
+                if ($u === '') continue;
+                $dup = false;
+                foreach ($collected as $c) { if ($c['url'] === $u) { $dup = true; break; } }
+                if (!$dup) $collected[] = $e;
+                if (count($collected) >= $maxEntries) break;
+            }
+
+            Log::info('Series list page parsed', [
+                'source_id'   => $source->id,
+                'page'        => $currentPage,
+                'url'         => $url,
+                'entries_now' => count($found),
+                'total'       => count($collected),
+            ]);
+
+            // move to next
+            try {
+                $n = $crawler->filter($nextSel)->first();
+                if (!$n->count()) break;
+                $href = $n->attr('href') ?: $n->attr('data-href');
+                if (!$href) break;
+                $url = $this->absolutize($url, $href);
+            } catch (\Throwable $e) { break; }
+
+            $currentPage++;
+            $pagesDone++;
+            if ($delayMs) usleep($delayMs * 1000);
         }
 
         return $collected;
     }
 
-    /**
-     * From a listing page, extract entries: ['url' => abs, 'title' => listing text].
-     * Title always comes from the listing node/anchor (exact text).
-     */
     protected function extractListEntries(
         Crawler $crawler,
         string $pageUrl,
@@ -430,9 +435,6 @@ class SourceRunner
         return array_slice($out, 0, $room);
     }
 
-    /**
-     * Scrape details from the detail page. KEEP the listing title text.
-     */
     protected function seriesScrapeDetail(string $detailUrl, array $fields, array $rules = [], ?string $seedTitle = null): array
     {
         $c = $this->fetchCrawler($detailUrl, $rules);
@@ -483,7 +485,6 @@ class SourceRunner
 
         $title = $seedTitle ?: '(untitled)';
 
-        // image: selector or "selector@attr"
         $img = null;
         $imgSel = trim((string) ($fields['image'] ?? ''));
         if ($imgSel !== '') {
@@ -527,6 +528,7 @@ class SourceRunner
             'status_in_coo'         => $txt($fields['status_in_coo'] ?? '') ?: null,
             'licensed'              => $asBool($txt($fields['licensed'] ?? '')),
             'completely_translated' => $asBool($txt($fields['completely_translated'] ?? '')),
+            // Keep as strings here; we translate them to IDs (or pivots) in persistSeries()
             'original_publisher'    => $txt($fields['original_publisher'] ?? '') ?: null,
             'english_publisher'     => $txt($fields['english_publisher'] ?? '') ?: null,
             'original_producer'     => $txt($fields['original_producer'] ?? '') ?: null,
@@ -536,10 +538,6 @@ class SourceRunner
         ];
     }
 
-    /**
-     * Upsert a Series record + attach genres/tags.
-     * Returns true on success (created or updated).
-     */
     protected function persistSeries(array $data, FeedSource $source): bool
     {
         $normalizedType = $this->normaliseType($data['type'] ?? null, $source->content_type ?? null);
@@ -547,58 +545,164 @@ class SourceRunner
         $genreNames = (array) ($data['genres'] ?? []);
         $tagNames   = (array) ($data['tags']   ?? []);
 
-        $hash = !empty($data['source_url']) ? sha1($data['source_url']) : null;
-
-        // Default booleans to 0/1 (never null)
-        $licensed = (int) ((bool) ($data['licensed'] ?? false));
-        $completely_translated = (int) ((bool) ($data['completely_translated'] ?? false));
-
-        $title = $this->toStr($data['title'] ?? '(untitled)');
+        $hash      = !empty($data['source_url']) ? sha1($data['source_url']) : null;
+        $rawTitle  = $this->toStr($data['title'] ?? '(untitled)');
+        $title     = $this->clamp($rawTitle ?: '(untitled)', 255);         // clamp to column limit
+        $slugInput = $title ?: 'untitled';
 
         $payload = [
             'title'                 => $title,
-            'slug'                  => $this->makeSlug($title ?? 'untitled'),
+            'slug'                  => $this->makeSlug($slugInput, 160),    // predictable, safe slug length
             'description'           => $this->toStr($data['description'] ?? null),
             'associated_names'      => $this->csv($data['associated_names'] ?? null),
             'type'                  => $this->toStr($normalizedType),
             'language'              => $this->toStr($data['language'] ?? null),
             'authors'               => $this->csv($data['authors'] ?? null),
             'artists'               => $this->csv($data['artists'] ?? null),
-            'year'                  => $this->sanitizeYear($data['year'] ?? null),
+            'year'                  => $this->sanitizeYearStrict($data['year'] ?? null), // strict 4-digit, range checked
             'status_in_coo'         => $this->toStr($data['status_in_coo'] ?? null),
-            'licensed'              => $licensed,
-            'completely_translated' => $completely_translated,
-            'original_publisher'    => $this->toStr($data['original_publisher'] ?? null),
-            'english_publisher'     => $this->toStr($data['english_publisher'] ?? null),
-            'original_producer'     => $this->toStr($data['original_producer'] ?? null),
-            'english_producer'      => $this->toStr($data['english_producer'] ?? null),
+            'licensed'              => (int) ((bool) ($data['licensed'] ?? false)),
+            'completely_translated' => (int) ((bool) ($data['completely_translated'] ?? false)),
             'image'                 => $this->toStr($data['image'] ?? null),
             'source_url'            => $this->toStr($data['source_url'] ?? null),
             'source_url_hash'       => $hash,
         ];
 
+        $seriesTable = (new \App\Models\Series)->getTable();
+
+        // Map publisher names => *_publisher_id FKs (if schema present)
+        if (Schema::hasColumn($seriesTable, 'original_publisher_id') && Schema::hasTable('original_publishers')) {
+            $name = $this->toStr($data['original_publisher'] ?? null);
+            if ($name) {
+                $id = $this->upsertByName('original_publishers', $name);
+                if ($id) $payload['original_publisher_id'] = $id;
+            }
+        }
+        if (Schema::hasColumn($seriesTable, 'english_publisher_id') && Schema::hasTable('english_publishers')) {
+            $name = $this->toStr($data['english_publisher'] ?? null);
+            if ($name) {
+                $id = $this->upsertByName('english_publishers', $name);
+                if ($id) $payload['english_publisher_id'] = $id;
+            }
+        }
+
+        // Only keep real table columns
         $payload = $this->sanitizePayload($payload);
+        $payload = $this->filterByTableColumns($seriesTable, $payload);
 
-        return DB::transaction(function () use ($payload, $hash, $genreNames, $tagNames) {
-            $series = Series::updateOrCreate(
-                $hash ? ['source_url_hash' => $hash] : ['title' => $payload['title']],
-                $payload
-            );
+        Log::info('Series: payload columns', [
+            'source_id' => $source->id,
+            'columns'   => array_keys($payload),
+        ]);
 
+        // ---- Upsert + relations; return the series id from the transaction
+        $seriesId = DB::transaction(function () use (
+            $seriesTable, $payload, $hash, $genreNames, $tagNames, $data, $source
+        ) {
+            $now = now();
+
+            $uniqueCol = Schema::hasColumn($seriesTable, 'source_url_hash') ? 'source_url_hash' : 'slug';
+            $uniqueVal = $payload[$uniqueCol] ?? null;
+            if (!$uniqueVal) {
+                $uniqueCol = 'slug';
+                $uniqueVal = $payload['slug'];
+            }
+
+            $exists = DB::table($seriesTable)->where($uniqueCol, $uniqueVal)->exists();
+
+            if ($exists) {
+                DB::table($seriesTable)->where($uniqueCol, $uniqueVal)->update(array_merge($payload, ['updated_at' => $now]));
+            } else {
+                DB::table($seriesTable)->insert(array_merge($payload, [
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]));
+            }
+
+            // Get id to attach relations
+            $seriesId = (int) DB::table($seriesTable)->where($uniqueCol, $uniqueVal)->value('id');
+            if (!$seriesId) {
+                throw new \RuntimeException('Series row not found after upsert.');
+            }
+
+            // Genres (create allowed)
             if (!empty($genreNames)) {
-                $genreIds = $this->syncByName(Genre::class, $genreNames);
-                $series->genres()->syncWithoutDetaching($genreIds);
-            }
-            if (!empty($tagNames)) {
-                $tagIds = $this->syncByName(Tag::class, $tagNames);
-                $series->tags()->syncWithoutDetaching($tagIds);
+                $genreIds = $this->syncByName(\App\Models\Genre::class, $genreNames);
+                $series = \App\Models\Series::withoutEvents(fn () => \App\Models\Series::find($seriesId));
+                if ($series) $series->genres()->syncWithoutDetaching($genreIds);
             }
 
-            return true;
+            // Tags — by default do NOT create for NovelUpdates-style sources.
+            // You can override with rules.allow_tag_create = true
+            $allowTagCreate = (bool) data_get($source->rules ?? [], 'allow_tag_create', false);
+            if (!empty($tagNames)) {
+                $this->attachTags($seriesId, $tagNames, $allowTagCreate);
+            }
+
+            // Producers via pivot tables (DB-level upserts)
+            $origList = is_array($data['original_producer'] ?? null)
+                ? $this->explodeAndNormalize($data['original_producer'])
+                : $this->splitTextList($this->toStr($data['original_producer'] ?? null));
+
+            $engList  = is_array($data['english_producer'] ?? null)
+                ? $this->explodeAndNormalize($data['english_producer'])
+                : $this->splitTextList($this->toStr($data['english_producer'] ?? null));
+
+            if ($origList && Schema::hasTable('original_producers') && Schema::hasTable('original_producer_series')) {
+                $ids = [];
+                foreach ($origList as $name) {
+                    $id = $this->upsertByName('original_producers', $name);
+                    if ($id) $ids[] = $id;
+                }
+                $this->attachPivots('original_producer_series', 'series_id', 'original_producer_id', $seriesId, $ids);
+            }
+
+            if ($engList && Schema::hasTable('english_producers') && Schema::hasTable('english_producer_series')) {
+                $ids = [];
+                foreach ($engList as $name) {
+                    $id = $this->upsertByName('english_producers', $name);
+                    if ($id) $ids[] = $id;
+                }
+                $this->attachPivots('english_producer_series', 'series_id', 'english_producer_id', $seriesId, $ids);
+            }
+
+            return $seriesId;
         });
+
+        // ---- Post-upsert: import cover image if external (events didn't fire above)
+        if ($seriesId) {
+            try {
+                $series = \App\Models\Series::withoutEvents(fn () => \App\Models\Series::find($seriesId));
+                if ($series) {
+                    $before = $series->image;
+                    $savedPath = $series->importImageIfExternal(); // returns local path or null
+                    if ($savedPath) {
+                        $series->forceFill(['image' => $series->image])->saveQuietly();
+                        Log::info('Series: post-upsert image imported', [
+                            'series_id' => $seriesId,
+                            'from'      => $before,
+                            'to'        => $savedPath,
+                        ]);
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Series: post-upsert image import failed', [
+                    'series_id' => $seriesId,
+                    'err'       => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return (bool) $seriesId;
     }
 
     /* -------------------- Scalars & normalizers -------------------- */
+
+    protected function clamp(?string $s, int $len = 255): ?string
+    {
+        if ($s === null) return null;
+        return mb_substr($s, 0, $len);
+    }
 
     protected function toStr($val): ?string
     {
@@ -633,44 +737,51 @@ class SourceRunner
         return $parts ? implode(', ', $parts) : null;
     }
 
-    /**
-     * Ensure payload contains only scalars acceptable by PDO (string|int|null).
-     */
     protected function sanitizePayload(array $payload): array
     {
         foreach ($payload as $k => $v) {
             if ($k === 'year') {
-                $payload[$k] = $this->sanitizeYear($v);
+                $payload[$k] = $this->sanitizeYearStrict($v);
                 continue;
             }
             if (in_array($k, ['licensed', 'completely_translated'], true)) {
                 $payload[$k] = ($v === null) ? null : (int) ((bool) $v);
                 continue;
             }
-
+            if (str_ends_with($k, '_id')) {
+                $payload[$k] = $v === null ? null : (int) $v;
+                continue;
+            }
             $payload[$k] = $this->toStr($v);
         }
 
         return $payload;
     }
 
-    protected function sanitizeYear($v): ?int
+    // NEW: strict 4-digit year in a sane range
+    protected function sanitizeYearStrict($raw): ?int
     {
-        if (is_array($v)) {
-            $it = new \RecursiveIteratorIterator(new \RecursiveArrayIterator($v));
+        if ($raw === null) return null;
+
+        if (is_array($raw)) {
+            $it = new \RecursiveIteratorIterator(new \RecursiveArrayIterator($raw));
             foreach ($it as $x) {
-                $n = (int) preg_replace('/\D+/', '', (string) $x);
-                if ($n > 0) return $n;
+                $d = preg_replace('/\D+/', '', (string)$x);
+                if (strlen($d) >= 4) {
+                    $y = (int) substr($d, 0, 4);
+                    if ($y >= 1800 && $y <= 2100) return $y;
+                }
             }
             return null;
         }
-        $n = (int) preg_replace('/\D+/', '', (string) $v);
-        return $n > 0 ? $n : null;
+
+        $digits = preg_replace('/\D+/', '', (string)$raw);
+        if (strlen($digits) >= 4) $digits = substr($digits, 0, 4);
+        if ($digits === '') return null;
+        $y = (int)$digits;
+        return ($y >= 1800 && $y <= 2100) ? $y : null;
     }
 
-    /**
-     * Safer name sync: trims, normalizes whitespace, skips absurd/boilerplate tokens.
-     */
     protected function syncByName(string $modelClass, array $names): array
     {
         $ids = [];
@@ -714,13 +825,11 @@ class SourceRunner
         return $this->isNoiseToken($s) ? null : $s;
     }
 
-    /* ---------------------------------------------------------------------
-     | RSS & HTML (releases)
-     * --------------------------------------------------------------------- */
+    /* --------------------------------------------------------------------- */
 
     protected function collectRss(FeedSource $source, int $maxItems): array
     {
-        $res = Http::withHeaders(['User-Agent' => 'Mozilla/5.0'])->timeout(25)->get($source->url);
+        $res = \Illuminate\Support\Facades\Http::withHeaders(['User-Agent' => 'Mozilla/5.0'])->timeout(25)->get($source->url);
         if (!$res->successful()) throw new \RuntimeException("RSS fetch failed: HTTP {$res->status()}");
 
         $xml = @simplexml_load_string($res->body());
@@ -748,46 +857,27 @@ class SourceRunner
         return $out;
     }
 
-    /**
-     * HTML releases collector with progressive paging support.
-     * When rules.progressive_backfill=true:
-     *  - starts from rules.crawl_state.next_url if any
-     *  - walks up to rules.pages_per_run pages (default 1)
-     *  - returns the next page pointer via &$nextUrl
-     */
-    protected function collectHtml(FeedSource $source, int $maxItems, ?string &$nextUrl = null): array
+    protected function collectHtml(FeedSource $source, int $maxItems): array
     {
         $rules  = (array) ($source->rules ?? []);
         $fields = (array) ($rules['fields_selectors'] ?? []);
 
-        // start URL (progressive)
-        $startUrl = $source->url;
-        if (!empty($rules['progressive_backfill']) && !empty($rules['crawl_state']['next_url'])) {
-            $startUrl = (string) $rules['crawl_state']['next_url'];
-        }
-
         $collected = [];
         $visited   = [];
-        $queue     = [$startUrl];
-
-        // page budget
+        $toFetch   = [$source->url];
         $maxPages  = (int) ($source->backfill_max_pages ?? 1);
-        if (!empty($rules['progressive_backfill'])) {
-            $maxPages = max(1, (int) ($rules['pages_per_run'] ?? 1));
-        }
-
         $paging    = (string) ($source->paging_mode ?? '');
         $nextSel   = (string) ($source->next_link_selector ?? '');
         $pageTpl   = (string) ($source->page_url_template ?? '');
 
-        $page = 0;
-        while ($page < $maxPages && !empty($queue) && count($collected) < $maxItems) {
-            $url = array_shift($queue);
-            if (!$url || isset($visited[$url])) { $page++; continue; }
+        for ($page = 0; $page < $maxPages && !empty($toFetch) && count($collected) < $maxItems; $page++) {
+            $url = array_shift($toFetch);
+            if (!$url || isset($visited[$url])) continue;
             $visited[$url] = true;
 
             $crawler = $this->fetchCrawler($url, $rules);
-            $found   = $this->extractItemsFromCrawler($crawler, $url, $fields, $rules, $maxItems - count($collected));
+
+            $found = $this->extractItemsFromCrawler($crawler, $url, $fields, $rules, $maxItems - count($collected));
             $collected = array_merge($collected, $found);
 
             if (count($collected) >= $maxItems) break;
@@ -797,20 +887,13 @@ class SourceRunner
                     $node = $crawler->filter($nextSel)->first();
                     if ($node->count()) {
                         $href = $node->attr('href') ?: $node->attr('data-href');
-                        if ($href) $queue[] = $this->absolutize($url, $href);
+                        if ($href) $toFetch[] = $this->absolutize($url, $href);
                     }
                 } catch (\Throwable $e) {}
             } elseif ($paging === 'template' && $pageTpl) {
                 $next = str_replace(['{page}', '{i}'], (string) ($page + 2), $pageTpl);
-                $queue[] = $this->absolutize($url, $next);
+                $toFetch[] = $this->absolutize($url, $next);
             }
-
-            $page++;
-        }
-
-        // remember where to resume from
-        if (!empty($rules['progressive_backfill']) && !empty($queue)) {
-            $nextUrl = reset($queue);
         }
 
         return array_slice($collected, 0, $maxItems);
@@ -932,7 +1015,6 @@ class SourceRunner
         return $host . $path . '/' . $val;
     }
 
-    /** Map anything to one of your allowed series types; never null. */
     protected function normaliseType(?string $scraped, ?string $fallbackContentType): string
     {
         $map = [
@@ -951,6 +1033,7 @@ class SourceRunner
 
         return 'webnovel';
     }
+
     protected function touchLastFetched(FeedSource $source): void
     {
         try {
@@ -960,10 +1043,6 @@ class SourceRunner
         } catch (\Throwable $e) {}
     }
 
-
-    /**
-     * Split a delimited string into tokens. Preserves multi-word tokens.
-     */
     protected function splitTextList(?string $s): array
     {
         if ($s === null) return [];
@@ -994,14 +1073,14 @@ class SourceRunner
         return array_values($uniq);
     }
 
-    protected function makeSlug(string $title): string
+    // Updated: supports specifying max length
+    protected function makeSlug(string $title, int $len = 160): string
     {
-        $slug = Str::slug(mb_substr($title, 0, 140));
+        $slug = Str::slug(mb_substr($title, 0, 300));
         if ($slug === '') $slug = 'untitled';
-        return mb_substr($slug, 0, 180);
+        return mb_substr($slug, 0, $len);
     }
 
-    /** Include/exclude regex guard for list URLs. */
     protected function urlPassesRules(string $url, array $rules): bool
     {
         $include = trim((string) ($rules['include'] ?? ''));
@@ -1012,4 +1091,180 @@ class SourceRunner
 
         return true;
     }
+
+    /* ===================== Helpers for publishers/producers ===================== */
+
+    protected function filterByTableColumns(string $table, array $payload): array
+    {
+        try {
+            $cols = Schema::getColumnListing($table);
+        } catch (\Throwable $e) {
+            return $payload;
+        }
+        if (!$cols) return $payload;
+        return array_intersect_key($payload, array_flip($cols));
+    }
+
+    /** Insert-or-return id by name into a {name,slug} table */
+    protected function upsertByName(string $table, string $name): ?int
+    {
+        $name = trim($name);
+        if ($name === '') return null;
+
+        $existing = DB::table($table)->where('name', $name)->value('id');
+        if ($existing) return (int)$existing;
+
+        $base = Str::slug(mb_substr($name, 0, 140));
+        $slug = $base !== '' ? $base : 'item';
+        $i = 2;
+        while (DB::table($table)->where('slug', $slug)->exists()) {
+            $slug = $base . '-' . $i++;
+        }
+
+        $id = DB::table($table)->insertGetId([
+            'name'       => $name,
+            'slug'       => $slug,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return (int)$id;
+    }
+
+    /** Attach many-to-many rows; filters out invalid IDs and avoids dupes */
+    protected function attachPivots(string $pivotTable, string $leftKey, string $rightKey, int $leftId, array $rightIds): void
+    {
+        $rightIds = array_values(array_unique(array_filter(
+            $rightIds,
+            fn($v) => is_int($v) && $v > 0
+        )));
+        if (!$rightIds) return;
+
+        $rows = array_map(fn($rid) => [$leftKey => $leftId, $rightKey => $rid], $rightIds);
+        try {
+            DB::table($pivotTable)->upsert($rows, [$leftKey, $rightKey], []);
+        } catch (\Throwable $e) {
+            foreach ($rows as $r) {
+                try { DB::table($pivotTable)->insertOrIgnore($r); } catch (\Throwable $ignored) {}
+            }
+        }
+    }
+
+    /* ===================== Tags: resolve, don’t break pivots ===================== */
+
+    protected function tagSoftSlug(string $name): string
+    {
+        $ascii = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $name);
+        $s = strtolower($ascii ?: $name);
+        $s = preg_replace('/[^a-z0-9]+/', '', $s);
+        return mb_substr($s ?: 'tag', 0, 191);
+    }
+
+    /**
+     * Find a Tag ID by slug/name; optionally create when allowed.
+     * Returns null when blocked/not found and creation is disallowed.
+     */
+    protected function getTagId(string $name, bool $allowCreate = false): ?int
+    {
+        $name = trim($name);
+        if ($name === '') return null;
+
+        $slug = $this->tagSoftSlug($name);
+
+        // prefer slug match
+        $row = DB::table('tags')->where('slug', $slug)->first();
+        if ($row) return (int)$row->id;
+
+        // then exact name
+        $row = DB::table('tags')->where('name', $name)->first();
+        if ($row) return (int)$row->id;
+
+        if (!$allowCreate) {
+            Log::warning('Blocked non-NU tag creation (not marked custom)', ['name' => $name, 'slug' => $slug]);
+            return null;
+        }
+
+        try {
+            return (int) DB::table('tags')->insertGetId([
+                'name'       => $name,
+                'slug'       => $slug,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            // Duplicate in a race? fetch again
+            $row = DB::table('tags')->where('slug', $slug)->first();
+            return $row ? (int)$row->id : null;
+        }
+    }
+
+    /**
+     * Resolve an array of tag names to unique positive IDs.
+     */
+    protected function resolveTagIds(array $names, bool $allowCreate = false): array
+    {
+        $ids = [];
+        foreach ($names as $n) {
+            $id = $this->getTagId((string)$n, $allowCreate);
+            if (is_int($id) && $id > 0) $ids[] = $id;
+        }
+        return array_values(array_unique($ids));
+    }
+
+    protected function attachTags(int $seriesId, array $tagNames, bool $allowCreate = false): void
+    {
+        $ids = $this->resolveTagIds($tagNames, $allowCreate);
+        if (!$ids) return; // prevents '' -> tag_id errors
+        $this->attachPivots('series_tag', 'series_id', 'tag_id', $seriesId, $ids);
+    }
+
+    protected function slugify(string $name): string
+    {
+        $slug = Str::slug(mb_substr($name, 0, 190));
+        return $slug !== '' ? $slug : sha1($name);
+    }
+
+
+    /**
+     * Take a collected list, pick up to $perRun unseen items, scrape + persist.
+     * Returns #succeeded; mutates $seen.
+     */
+    protected function processEntriesList(array $entries, int $perRun, array &$seen, callable $hash,
+        array $fields, array $rules, FeedSource $source, int $delayMs): int
+    {
+        if (empty($entries)) return 0;
+
+        // pick unseen up to $perRun
+        $toProcess = [];
+        foreach ($entries as $e) {
+            $u = $e['url'] ?? '';
+            if ($u === '') continue;
+            if (!isset($seen[$hash($u)])) {
+                $toProcess[] = $e;
+                if (count($toProcess) >= $perRun) break;
+            }
+        }
+        if (empty($toProcess)) return 0;
+
+        $ok = 0;
+        foreach ($toProcess as $entry) {
+            try {
+                $data = $this->seriesScrapeDetail($entry['url'], $fields, $rules, $entry['title'] ?? null);
+                if ($this->persistSeries($data, $source)) {
+                    $ok++;
+                    Log::info('Series: saved', ['source_id' => $source->id, 'url' => $entry['url'], 'title' => $entry['title'] ?? '']);
+                }
+                $seen[$hash($entry['url'])] = 1;
+            } catch (\Throwable $ex) {
+                Log::warning('Series scrape failed', [
+                    'source_id' => $source->id,
+                    'url'       => $entry['url'],
+                    'error'     => $ex->getMessage(),
+                ]);
+            }
+            if ($delayMs) usleep($delayMs * 1000);
+        }
+        return $ok;
+    }
+
 }

@@ -5,7 +5,6 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Laravel\Scout\Searchable;
@@ -14,26 +13,10 @@ use App\Models\EnglishPublisher;
 use App\Models\OriginalProducer;
 use App\Models\EnglishProducer;
 
-/**
- * The Series model represents any serialized work on the platform (e.g. novels,
- * manga, anime, dramas).  It stores metadata such as title, description,
- * associated names, type and rating as well as an optional cover image and
- * gallery of additional images.  Relationships link a series to its user
- * (creator), chapters, genres, tags and reading lists.  This version of the
- * model includes a more robust implementation of the `getImageUrlAttribute`
- * accessor to properly handle images stored on the local disk.  Uploaded
- * images are stored relative to the `public` disk, and this accessor uses
- * `Storage::disk('public')->url()` to build a publicly accessible URL.  This
- * ensures images uploaded via Nova or other interfaces will render correctly
- * on the front‑end without relying on the `storage:link` symlink.
- */
 class Series extends Model
 {
     use HasFactory, Searchable;
 
-    /**
-     * The attributes that are mass assignable.
-     */
     protected $fillable = [
         'user_id',
         'title',
@@ -58,13 +41,12 @@ class Series extends Model
         'status_in_coo',
         'licensed',
         'completely_translated',
+
+        // new FKs
         'original_publisher_id',
         'english_publisher_id',
     ];
 
-    /**
-     * The attributes that should be cast to native types.
-     */
     protected $casts = [
         'rating'                => 'decimal:1',
         'image_gallery'         => 'array',
@@ -75,19 +57,18 @@ class Series extends Model
         'approved'              => 'boolean',
     ];
 
-    /**
-     * Eloquent relationships for the Series model.
-     */
     public function user()     { return $this->belongsTo(\App\Models\User::class); }
     public function chapters() { return $this->hasMany(\App\Models\Chapter::class); }
     public function genres()   { return $this->belongsToMany(Genre::class, 'genre_series'); }
     public function tags()     { return $this->belongsToMany(Tag::class, 'series_tag'); }
     public function reviews()  { return $this->hasMany(Review::class); }
+
     public function readers()
     {
         return $this->belongsToMany(User::class, 'reading_lists')
             ->withPivot('status')->withTimestamps();
     }
+
     public function groups()   { return $this->belongsToMany(Group::class, 'group_series'); }
 
     /** Publishers (one-to-many via FK) */
@@ -110,34 +91,32 @@ class Series extends Model
         return $this->belongsToMany(EnglishProducer::class, 'english_producer_series');
     }
 
-
-    /**
-     * Boot hooks allow us to normalize certain attributes before persisting.
-     */
     protected static function booted()
     {
         static::creating(function ($series) {
             if ($series->approved === null) {
-                $series->approved = true; // default approve on create
+                $series->approved = true;
             }
         });
 
         static::saving(function ($series) {
-            // Auto-import remote images to local storage
+            // Pull remote image locally if needed
             $series->importImageIfExternal();
-            // Generate slug from title if not set
+
+            // Slug + source hash hygiene
             if (empty($series->slug) && !empty($series->title)) {
                 $series->slug = \Illuminate\Support\Str::slug($series->title);
             }
-            // Hash source URL for quick deduplication
             if (!empty($series->source_url)) {
                 $series->source_url_hash = sha1($series->source_url);
             }
+
             // Normalize stored image path: strip a leading "/storage/"
             if (is_string($series->image) && \Illuminate\Support\Str::startsWith($series->image, '/storage/')) {
                 $series->image = ltrim(\Illuminate\Support\Str::after($series->image, '/storage/'), '/');
             }
-            // Flatten certain attributes to comma‑separated strings
+
+            // Flatten common text attributes, but **do NOT** touch the removed legacy columns.
             $flattenCsv = function ($val) {
                 if (is_array($val)) {
                     $flat = [];
@@ -153,9 +132,11 @@ class Series extends Model
                 $s = preg_replace('/\s+/u', ' ', trim((string)$val));
                 return $s === '' ? null : $s;
             };
-            foreach (['authors','artists','associated_names','language','status_in_coo',
-                      'original_publisher','english_publisher','original_producer','english_producer'] as $attr) {
-                $series->{$attr} = $flattenCsv($series->{$attr});
+
+            foreach (['authors','artists','associated_names','language','status_in_coo'] as $attr) {
+                if (array_key_exists($attr, $series->getAttributes())) {
+                    $series->{$attr} = $flattenCsv($series->{$attr});
+                }
             }
             foreach (['title','description','type'] as $t) {
                 if ($series->{$t} !== null) {
@@ -165,18 +146,8 @@ class Series extends Model
         });
     }
 
-    /**
-     * Override the default route key name so route model binding uses the slug.
-     */
     public function getRouteKeyName() { return 'slug'; }
 
-    /**
-     * Build a public URL for the cover image.  If the stored image path is
-     * absolute (http/https) it is returned unchanged.  Otherwise the image
-     * resides on the `public` disk and we generate a URL via Storage::url().
-     * This helper returns null when no image is set.  Use this in your
-     * templates via `$series->image_url` or include it in API responses.
-     */
     protected $appends = ['image_url'];
 
     public function getImageUrlAttribute()
@@ -184,25 +155,18 @@ class Series extends Model
         $img = $this->image;
         if (!$img) return null;
 
-        // External URL already? just return it.
         if (preg_match('~^https?://~i', $img)) {
             return $img;
         }
 
-        // If legacy values were saved like "/storage/series/xyz.jpg", normalize:
         $img = ltrim($img, '/');
         if (str_starts_with($img, 'storage/')) {
             $img = substr($img, strlen('storage/'));
         }
 
-        // Now $img should be e.g. "series/xyz.jpg"
-        // Build a public URL without relying on the Storage url helper to satisfy static analysis.
-        return rtrim(config('app.url'), '/') . '/storage/' . ltrim($img, '/');  // -> APP_URL + /storage/series/xyz.jpg
+        return rtrim(config('app.url'), '/') . '/storage/' . ltrim($img, '/');
     }
 
-    /**
-     * Parse a comma/semicolon/newline separated string into an array of people.
-     */
     protected static function splitPeople(string $text): array
     {
         $text  = str_replace(["\r\n", "\r"], "\n", $text);
@@ -245,8 +209,11 @@ class Series extends Model
             'language' => $this->language,
             'genres' => $this->genres()->pluck('slug')->all(),
             'tags'   => $this->tags()->pluck('slug')->all(),
-            'original_publisher' => $this->original_publisher,
-            'english_publisher'  => $this->english_publisher,
+
+            // Use FK relations for publisher names (legacy text cols are gone)
+            'original_publisher' => optional($this->originalPublisher)->name,
+            'english_publisher'  => optional($this->englishPublisher)->name,
+
             // metrics for facets/sort
             'readers_count' => (int) optional($metrics)->readers_count,
             'reviews_avg'   => (float) optional($metrics)->reviews_avg,
@@ -258,16 +225,11 @@ class Series extends Model
         ];
     }
 
-    /**
-     * If $this->image is an external URL, download it to the public disk and
-     * replace the attribute with a relative local path: series/<hash>.<ext>.
-     * Returns the stored relative path on success or null on failure.
-     */
     public function importImageIfExternal(): ?string
     {
         $url = (string) $this->image;
         if ($url === '' || !preg_match('#^https?://#i', $url)) {
-            return null; // already local or empty
+            return null;
         }
 
         try {
@@ -281,23 +243,19 @@ class Series extends Model
             if (!$resp->ok()) return null;
 
             $bytes = $resp->body();
-            // sanity: confirm payload is an image
             if (@getimagesizefromstring($bytes) === false) return null;
 
-            // decide extension from header or URL
             $mime = strtolower($resp->header('content-type', ''));
             $ext = match (true) {
                 str_contains($mime, 'image/png')   => 'png',
                 str_contains($mime, 'image/webp')  => 'webp',
                 str_contains($mime, 'image/gif')   => 'gif',
-                str_contains($mime, 'image/jpeg')  => 'jpg',
-                str_contains($mime, 'image/jpg')   => 'jpg',
+                str_contains($mime, 'image/jpeg'), str_contains($mime, 'image/jpg') => 'jpg',
                 default => (preg_match('/\.(jpe?g|png|webp|gif)(?:\?|#|$)/i', parse_url($url, PHP_URL_PATH) ?? '', $m)
                             ? strtolower($m[1])
                             : 'jpg'),
             };
 
-            // hash-based filename avoids duplicates
             $hash = sha1($bytes);
             $path = "series/{$hash}.{$ext}";
 
@@ -305,7 +263,7 @@ class Series extends Model
                 Storage::disk('public')->put($path, $bytes);
             }
 
-            $this->image = $path; // store relative path
+            $this->image = $path;
             return $path;
         } catch (\Throwable $e) {
             Log::warning('Series image import failed', ['url' => $url, 'err' => $e->getMessage()]);

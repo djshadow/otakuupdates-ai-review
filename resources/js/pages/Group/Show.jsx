@@ -1,96 +1,123 @@
-// resources/js/Pages/Group/Show.jsx
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import axios from 'axios';
 import Layout from '@/Layouts/Layout';
 import OffcanvasSidebar from '@/Components/OffcanvasSidebar';
 import ChapterTable from '@/Components/ChapterTable';
 
-function formatDate(dateString) {
-  const d = new Date(dateString);
-  return d.toLocaleDateString();
-}
+// Safe route helpers
+const hasRoute = (name) => {
+  try { return typeof route === 'function' && route().has(name); } catch { return false; }
+};
+const hrefGroupsIndex = () => (hasRoute('groups.index') ? route('groups.index') : '/groups');
+const hrefUserShow = (id, slug) =>
+  hasRoute('user.show') ? route('user.show', { user: id, slug }) : `/user/${id}`;
+const hrefSeriesShow = (slug) =>
+  hasRoute('series.show') ? route('series.show', { series: slug }) : `/series/${slug}`;
+const hrefGroupToggleFollow = (slug) =>
+  hasRoute('group.toggleFollow') ? route('group.toggleFollow', { group: slug }) : `/group/${slug}/follow`;
 
-export default function Show({ Group }) {
+export default function Show({ Group = {} }) {
   const {
     followers = [],
     series = [],
     releases = [],
     is_following: initialFollowing = false,
     user_can_follow = false,
+    slug,
+    name,
+    title,
+    website,
+    total_releases,
+    avatar,
+    image,
+    logo,
   } = Group;
 
+  const groupTitle = name || title || 'Group';
+  const groupImage = avatar || image || logo || null;
+
   const { auth } = usePage().props;
-  const currentUser = auth?.user;
+  const currentUser = auth?.user || null;
+
+  const [followersState, setFollowersState] = useState(followers);
+  const [isFollowing, setIsFollowing] = useState(Boolean(initialFollowing));
 
   const maxAvatars = 3;
-  const [followersState, setFollowersState] = useState(followers);
-  const displayedFollowers = followersState.slice(0, maxAvatars);
+  const displayedFollowers = useMemo(() => followersState.slice(0, maxAvatars), [followersState]);
   const extraFollowers = Math.max(0, followersState.length - maxAvatars);
 
-  const [isFollowing, setIsFollowing] = useState(initialFollowing);
-
-  const toggleFollow = () => {
-    if (currentUser) {
-      if (!isFollowing) {
-        setIsFollowing(true);
-        if (!followersState.find((f) => f.id === currentUser.id)) {
-          setFollowersState([...followersState, currentUser]);
-        }
-      } else {
-        setIsFollowing(false);
-        setFollowersState(followersState.filter((f) => f.id !== currentUser.id));
+  const toggleFollow = async () => {
+    try {
+      // optimistic UI
+      if (currentUser) {
+        setIsFollowing((v) => !v);
+        setFollowersState((list) => {
+          const exists = list.find((f) => f.id === currentUser.id);
+          if (exists) return list.filter((f) => f.id !== currentUser.id);
+          return [...list, currentUser];
+        });
       }
+
+      const url = hrefGroupToggleFollow(slug);
+      const res = await axios.post(url);
+      const newState = !!res?.data?.is_following;
+
+      setIsFollowing(newState);
+      if (currentUser) {
+        setFollowersState((list) => {
+          const exists = list.find((f) => f.id === currentUser.id);
+          if (newState && !exists) return [...list, currentUser];
+          if (!newState && exists) return list.filter((f) => f.id !== currentUser.id);
+          return list;
+        });
+      }
+    } catch (e) {
+      // revert optimistic change on error
+      setIsFollowing(Boolean(initialFollowing));
+      setFollowersState(followers);
+      console.error(e);
     }
-    axios
-      .post(route('group.toggleFollow', Group.slug))
-      .then((response) => {
-        const newState = response.data.is_following;
-        setIsFollowing(newState);
-        if (currentUser) {
-          if (newState) {
-            if (!followersState.find((f) => f.id === currentUser.id)) {
-              setFollowersState([...followersState, currentUser]);
-            }
-          } else {
-            setFollowersState(followersState.filter((f) => f.id !== currentUser.id));
-          }
-        }
-      })
-      .catch((error) => {
-        console.error(error);
-      });
   };
 
-  // Pagination for chapters (releases)
-  const itemsPerPage = 10;
-  const [currentPage, setCurrentPage] = useState(1);
-  const totalPages = Math.ceil(releases.length / itemsPerPage);
-  const currentReleases = releases.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  );
+  // Releases pagination (client-side)
+  const pageSize = 20;
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil((releases || []).length / pageSize));
+  const currentReleases = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return (releases || []).slice(start, start + pageSize);
+  }, [releases, page]);
 
+  // Series dropdown navigate
   const handleSeriesChange = (e) => {
-    const url = e.target.value;
-    if (url !== '---') {
-      router.visit(url);
-    }
+    const val = e.target.value;
+    if (val && val !== '---') router.visit(val);
+  };
+
+  // Build option URL for a series entry that might have { url } or only { slug }
+  const optionUrlForSeries = (s) => {
+    if (!s) return '---';
+    if (s.url) return s.url;
+    if (s.slug) return hrefSeriesShow(s.slug);
+    return '---';
   };
 
   return (
     <Layout>
-      <Head title={Group.name || Group.title} />
+      <Head title={groupTitle} />
+
+      {/* Breadcrumb */}
       <nav aria-label="breadcrumb" className="mb-4">
         <ol className="breadcrumb breadcrumb-dots justify-content-center">
           <li className="breadcrumb-item">
             <Link href="/"><i className="bi bi-house me-1"></i> Home</Link>
           </li>
           <li className="breadcrumb-item">
-            <Link href={route('group.index')}>Groups</Link>
+            <Link href={hrefGroupsIndex()}>Groups</Link>
           </li>
           <li className="breadcrumb-item active" aria-current="page">
-            {Group.name || Group.title}
+            {groupTitle}
           </li>
         </ol>
       </nav>
@@ -98,145 +125,142 @@ export default function Show({ Group }) {
       <section className="pt-0">
         <div className="container" data-sticky-contaianer>
           <div className="row g-4 g-sm-5">
+            {/* Main */}
             <div className="col-lg-9 col-xl-9">
-              <div className="mb-6">
-                <div className="card-slide__info">
-                  <div className="card-slide__row">
-                    <div className="card-slide__left">
-                      <h3 className="card-slide__title text-3xl font-bold">
-                        {Group.name || Group.title}
-                      </h3>
-                      <div className="card-slide__data d-flex align-items-center mt-2">
-                        <small className="me-2">Followed by</small>
+
+              {/* Header block */}
+              <div className="card mb-4">
+                <div className="card-body">
+                  <div className="d-flex align-items-start">
+                    {groupImage ? (
+                      <img
+                        src={groupImage}
+                        alt={groupTitle}
+                        className="rounded me-3"
+                        style={{ width: 72, height: 72, objectFit: 'cover' }}
+                      />
+                    ) : (
+                      <div className="bg-light rounded me-3" style={{ width: 72, height: 72 }} />
+                    )}
+
+                    <div className="flex-grow-1">
+                      <div className="d-flex justify-content-between align-items-start">
+                        <h1 className="h4 mb-1">{groupTitle}</h1>
+
+                        {user_can_follow ? (
+                          <button className="btn btn-outline-primary btn-sm" onClick={toggleFollow}>
+                            {isFollowing ? (<><i className="fa fa-minus me-1"></i> Unfollow</>) : (<><i className="fa fa-plus me-1"></i> Follow</>)}
+                          </button>
+                        ) : (
+                          <div className="small text-muted">
+                            <Link href={hasRoute('login') ? route('login') : '/login'}>Log in</Link> to follow
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Followers */}
+                      <div className="d-flex align-items-center mt-2">
+                        <small className="me-2 text-muted">Followed by</small>
                         <div className="d-flex">
-                          {displayedFollowers.map((follower) => (
-                            <Link key={follower.id} href={route('user.show', follower.id)} title={follower.name}>
+                          {displayedFollowers.map((f) => (
+                            <Link key={f.id} href={hrefUserShow(f.id, f.slug)} title={f.name} className="me-1">
                               <img
-                                src={follower.avatar}
-                                alt={follower.name}
-                                className="circle-avatar__img rounded-circle"
-                                style={{ width: '40px', height: '40px', objectFit: 'cover' }}
+                                src={f.avatar || '/images/default-avatar.png'}
+                                alt={f.name}
+                                className="rounded-circle"
+                                style={{ width: 32, height: 32, objectFit: 'cover' }}
                               />
                             </Link>
                           ))}
                           {extraFollowers > 0 && (
-                            <div className="d-flex align-items-center justify-content-center rounded-circle bg-secondary text-white"
-                              style={{ width: '40px', height: '40px', fontSize: '0.8rem' }}>
+                            <div className="d-inline-flex align-items-center justify-content-center rounded-circle bg-secondary text-white"
+                              style={{ width: 32, height: 32, fontSize: 12 }}>
                               +{extraFollowers}
                             </div>
                           )}
                         </div>
                       </div>
                     </div>
-                    <div className="card-slide__follow">
-                      <div className="follow-group">
-                        {user_can_follow ? (
-                          <button onClick={toggleFollow} className="btn btn-outline-primary btn-sm">
-                            {isFollowing ? (
-                              <>
-                                <i className="fa fa-minus me-1"></i>Unfollow
-                              </>
-                            ) : (
-                              <>
-                                <i className="fa fa-plus me-1"></i>Follow
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <p>
-                            Please <Link href={route('login')}>log in</Link> to follow this group.
-                          </p>
-                        )}
-                      </div>
-                    </div>
                   </div>
-                </div>
 
-                <div className="row g-4 mt-6">
-                  <table className="table table-bordered w-100">
-                    <thead>
-                      <tr className="tbl_sort">
-                        <th className="header" style={{ width: '30%', paddingLeft: '5px' }}>Group Info</th>
-                        <th className="header" style={{ width: '70%' }}></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr className="border-top">
-                        <td className="px-4 py-2 font-weight-bold" style={{ paddingLeft: '5px' }}>
-                          Group Name
-                        </td>
-                        <td className="px-4 py-2" style={{ paddingLeft: '5px' }}>
-                          {Group.name || Group.title}
-                        </td>
-                      </tr>
-                      <tr className="border-top">
-                        <td className="px-4 py-2 font-weight-bold" style={{ paddingLeft: '5px' }}>
-                          URL
-                        </td>
-                        <td className="px-4 py-2" style={{ paddingLeft: '5px' }}>
-                          {Group.website ? (
-                            <a href={Group.website} target="_blank" rel="nofollow" className="text-primary">
-                              Link
-                            </a>
-                          ) : (
-                            'N/A'
-                          )}
-                        </td>
-                      </tr>
-                      <tr className="border-top">
-                        <td className="px-4 py-2 font-weight-bold" style={{ paddingLeft: '5px' }}>
-                          Series ({series.length})
-                        </td>
-                        <td className="px-4 py-2" style={{ paddingLeft: '5px' }}>
-                          {series.length > 0 ? (
-                            <select className="form-select" onChange={handleSeriesChange}>
-                              <option>---</option>
-                              {series.map((s) => (
-                                <option key={s.id} value={s.url}>
-                                  {s.title}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            'No Series'
-                          )}
-                        </td>
-                      </tr>
-                      <tr className="border-top">
-                        <td className="px-4 py-2 font-weight-bold" style={{ paddingLeft: '5px' }}>
-                          Releases
-                        </td>
-                        <td className="px-4 py-2" style={{ paddingLeft: '5px' }}>
-                          {Group.total_releases || releases.length}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+                  {/* Info table */}
+                  <div className="table-responsive mt-3">
+                    <table className="table table-bordered mb-0">
+                      <tbody>
+                        <tr>
+                          <th style={{ width: '30%' }}>Group Name</th>
+                          <td>{groupTitle}</td>
+                        </tr>
+                        <tr>
+                          <th>URL</th>
+                          <td>
+                            {website ? (
+                              <a href={website} target="_blank" rel="noopener nofollow" className="text-decoration-underline">
+                                {website}
+                              </a>
+                            ) : 'N/A'}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Series ({series.length || 0})</th>
+                          <td>
+                            {Array.isArray(series) && series.length ? (
+                              <select className="form-select form-select-sm" onChange={handleSeriesChange} defaultValue="---">
+                                <option value="---">---</option>
+                                {series.map((s) => (
+                                  <option key={s.id} value={optionUrlForSeries(s)}>
+                                    {s.title}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : 'No Series'}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Releases</th>
+                          <td>{total_releases ?? releases.length ?? 0}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
 
-              <div className="row g-4">
-                <h2 className="h4 mb-4">Releases</h2>
-                <ChapterTable chapters={currentReleases} mode="group" />
-                {totalPages > 1 && (
-                  <div className="d-flex justify-content-center align-items-center mt-3">
-                    <button onClick={() => setCurrentPage(Math.max(currentPage - 1, 1))} disabled={currentPage === 1} className="btn btn-outline-secondary me-2">
-                      &laquo;
-                    </button>
-                    <span>
-                      Page {currentPage} of {totalPages}
-                    </span>
-                    <button onClick={() => setCurrentPage(Math.min(currentPage + 1, totalPages))} disabled={currentPage === totalPages} className="btn btn-outline-secondary ms-2">
-                      &raquo;
-                    </button>
-                  </div>
+              {/* Releases list (NU-style latest chapters) */}
+              <div>
+                <h2 className="h5 mb-3">Latest Releases</h2>
+
+                {Array.isArray(releases) && releases.length ? (
+                  <>
+                    <ChapterTable chapters={currentReleases} mode="group" />
+                    {totalPages > 1 && (
+                      <div className="d-flex justify-content-center align-items-center mt-3 gap-2">
+                        <button
+                          className="btn btn-outline-secondary btn-sm"
+                          onClick={() => setPage((p) => Math.max(1, p - 1))}
+                          disabled={page === 1}
+                        >
+                          &laquo;
+                        </button>
+                        <span className="small text-muted">Page {page} of {totalPages}</span>
+                        <button
+                          className="btn btn-outline-secondary btn-sm"
+                          onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                          disabled={page === totalPages}
+                        >
+                          &raquo;
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="alert alert-light">No releases found for this group.</div>
                 )}
               </div>
             </div>
 
-
-              <OffcanvasSidebar />
-
+            {/* Sidebar */}
+            <OffcanvasSidebar />
           </div>
         </div>
       </section>

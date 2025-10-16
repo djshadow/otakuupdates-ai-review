@@ -33,13 +33,10 @@ const listToOptions = (list) =>
   Array.from(new Set(list || [])).map((x) => ({ value: x, label: x }));
 
 /* ===================== NU-style anchored help popover (no overlay) ===================== */
-/** Renders an “i” button; on click shows a popover above it with a small arrow.
- *  Closes on: OK button, Esc, or any click outside the wrapper. */
 function InfoButton({ title, children }) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef(null);
 
-  // outside click -> close
   useEffect(() => {
     const onDocClick = (e) => {
       if (!open) return;
@@ -54,7 +51,6 @@ function InfoButton({ title, children }) {
     };
   }, [open]);
 
-  // ESC -> close
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === "Escape") setOpen(false);
@@ -80,21 +76,20 @@ function InfoButton({ title, children }) {
         <div
           className="position-absolute"
           style={{
-            bottom: "calc(100% + 10px)", // sit above the button
+            bottom: "calc(100% + 10px)",
             left: "50%",
             transform: "translateX(-50%)",
             zIndex: 2000,
           }}
-          onClick={(e) => e.stopPropagation()} // keep inner clicks from bubbling up
+          onClick={(e) => e.stopPropagation()}
         >
-          {/* Popover box */}
           <div
             className="bg-white"
             style={{
               border: "1px solid #dee2e6",
               borderRadius: 8,
               boxShadow: "0 0.5rem 1rem rgba(0,0,0,.15)",
-              maxWidth: 520,          // similar to NU
+              maxWidth: 520,
               minWidth: 280,
             }}
           >
@@ -118,7 +113,6 @@ function InfoButton({ title, children }) {
             </div>
           </div>
 
-          {/* Arrow (double triangle for border + fill), anchored bottom-center of popover */}
           <div
             aria-hidden
             style={{
@@ -130,7 +124,7 @@ function InfoButton({ title, children }) {
               height: 0,
               borderLeft: "9px solid transparent",
               borderRight: "9px solid transparent",
-              borderTop: "9px solid #dee2e6", // border color
+              borderTop: "9px solid #dee2e6",
             }}
           />
           <div
@@ -144,7 +138,7 @@ function InfoButton({ title, children }) {
               height: 0,
               borderLeft: "8px solid transparent",
               borderRight: "8px solid transparent",
-              borderTop: "8px solid #fff", // popover bg
+              borderTop: "8px solid #fff",
             }}
           />
         </div>
@@ -154,7 +148,6 @@ function InfoButton({ title, children }) {
 }
 
 /* ===================== Tri-state Genre pill ===================== */
-/** state: "inc" | "exc" | null (✔ include / ⛔ exclude / neutral) */
 function GenrePill({ name, slug, state, onCycle }) {
   let cls = "btn btn-sm rounded-pill me-2 mb-2 ";
   let icon = "◻";
@@ -321,7 +314,6 @@ function TypeaheadMulti({
         )}
       </div>
 
-      {/* tokens */}
       <div className="mt-2">
         {(selected || []).map((val) => (
           <span
@@ -530,6 +522,18 @@ export default function Finder() {
   const listForMode = (mode, incArr, excArr) => (mode === "inc" ? incArr : excArr);
   const setterForMode = (mode, setInc, setExc) => (mode === "inc" ? setInc : setExc);
 
+  /* ---------- routing base + first-visit gate (NU-like) ---------- */
+  const FINDER_ROUTE =
+    typeof route === "function" ? route("series.finder") : "/series-finder";
+
+  // treat only these as harmless defaults that shouldn't force "applied" mode
+  const defaultish = new Set(["sort", "dir", "tags_logic", "genres_logic"]);
+  const hasMeaningfulFilters = Object.entries(filters || {}).some(
+    ([k, v]) => !defaultish.has(k) && v != null && String(v).trim() !== ""
+  );
+  const isAppliedFromServer = (filters?.sf === "1") || hasMeaningfulFilters;
+  const autoApplyEnabledRef = useRef(isAppliedFromServer);
+
   /* build & submit query */
   const submitQuery = (extra = {}, replace = true) => {
     const incGenres = Object.entries(genreState)
@@ -583,12 +587,12 @@ export default function Finder() {
       ...extra,
     };
 
-    const path = typeof route === "function" ? route("series.finder") : "/series";
-    router.get(path, query, { preserveScroll: true, preserveState: true, replace });
+    router.get(FINDER_ROUTE, query, { preserveScroll: true, preserveState: true, replace });
   };
 
-  /* auto-apply (debounced) */
+  /* auto-apply (debounced) — but NOT on first clean visit */
   useEffect(() => {
+    if (!autoApplyEnabledRef.current) return;
     const t = setTimeout(() => submitQuery({}, true), 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -628,10 +632,27 @@ export default function Finder() {
     sortDir,
   ]);
 
-  const applyNow = () => submitQuery({}, true);
+  const applyNow = () => {
+    autoApplyEnabledRef.current = true;           // enable auto-apply after first click
+    submitQuery({ sf: 1, page: 1 }, true);        // NU-like: add sf=1, reset to page 1
+  };
+
   const clearAll = () => {
-    const path = typeof route === "function" ? route("series.finder") : "/series";
-    router.get(path, {}, { preserveScroll: true, replace: true });
+    autoApplyEnabledRef.current = false;          // disable until user applies again
+    router.get(FINDER_ROUTE, {}, {                // clean URL: no defaults
+      preserveScroll: true,
+      replace: true,
+      preserveState: false,                       // reset client state from server
+    });
+  };
+
+  /* pagination helpers */
+  const pageFromUrl = (u) => {
+    try {
+      return parseInt(new URL(u, window.location.origin).searchParams.get("page") || "1", 10);
+    } catch {
+      return 1;
+    }
   };
 
   return (
@@ -1218,7 +1239,7 @@ export default function Finder() {
 
         {/* RESULTS */}
         <div className="list-group shadow-sm">
-          {results.length === 0 && (
+          {results.length === 0 && isAppliedFromServer && (
             <div className="list-group-item">No series found for these filters.</div>
           )}
 
@@ -1289,31 +1310,37 @@ export default function Finder() {
           ))}
         </div>
 
-        {/* pagination */}
+        {/* pagination (re-route via submitQuery to keep filters & page) */}
         {Array.isArray(links) && links.length > 0 && (
           <nav
             className="mt-3 d-flex justify-content-center flex-wrap gap-2"
             aria-label="Pagination"
           >
-            {links.map((l, i) =>
-              l.url ? (
-                <Link
+            {links.map((l, i) => {
+              if (!l.url) {
+                return (
+                  <span
+                    key={i}
+                    className="btn btn-sm btn-outline-secondary disabled"
+                    dangerouslySetInnerHTML={{ __html: l.label }}
+                  />
+                );
+              }
+              const targetPage = pageFromUrl(l.url);
+              return (
+                <a
                   key={i}
-                  href={l.url}
-                  className={`btn btn-sm ${
-                    l.active ? "btn-primary" : "btn-outline-secondary"
-                  }`}
-                  dangerouslySetInnerHTML={{ __html: l.label }}
-                  preserveScroll
-                />
-              ) : (
-                <span
-                  key={i}
-                  className="btn btn-sm btn-outline-secondary disabled"
+                  href="#"
+                  className={`btn btn-sm ${l.active ? "btn-primary" : "btn-outline-secondary"}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    autoApplyEnabledRef.current = true; // keep “applied” mode while paging
+                    submitQuery({ sf: 1, page: targetPage }, false);
+                  }}
                   dangerouslySetInnerHTML={{ __html: l.label }}
                 />
-              )
-            )}
+              );
+            })}
           </nav>
         )}
       </div>
