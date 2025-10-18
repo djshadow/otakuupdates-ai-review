@@ -192,11 +192,11 @@ export default function Show({ Group = {} }) {
                           <td>{groupTitle}</td>
                         </tr>
                         <tr>
-                          <th>URL</th>
+                          <th>Website</th>
                           <td>
                             {website ? (
-                              <a href={website} target="_blank" rel="noopener nofollow" className="text-decoration-underline">
-                                {website}
+                              <a href={website} target="_blank" rel="noopener nofollow" >
+                                Link
                               </a>
                             ) : 'N/A'}
                           </td>

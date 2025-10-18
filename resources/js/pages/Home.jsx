@@ -1,42 +1,35 @@
 // resources/js/Pages/Home.jsx
-import React, { useMemo, useState } from 'react';
-import { Link } from '@inertiajs/react';
-import Layout from '@/Layouts/Layout';
-import OffcanvasSidebar from '@/Components/OffcanvasSidebar';
-import SectionHeader from '@/Components/SectionHeader';
+import React, { useMemo, useState } from "react";
+import { Link } from "@inertiajs/react";
+import Layout from "@/Layouts/Layout";
+import OffcanvasSidebar from "@/Components/OffcanvasSidebar";
+import SectionHeader from "@/Components/SectionHeader";
+import ChapterTable from "@/Components/ChapterTable";
 
-/* ============== helpers ============== */
-function formatLongDate(dateString) {
-  if (!dateString) return 'Unknown Date';
+/* ---------- helpers ---------- */
+const formatLongDate = (dateString) => {
+  if (!dateString) return "Unknown Date";
   const d = new Date(dateString);
   return d.toLocaleDateString(undefined, {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
   });
-}
+};
 
-// Build /extok/{hash or id}
-function extokHref(chapter) {
-  if (!chapter) return '#';
-  const code = chapter.url_hash || chapter.id;
-  return code ? `/extok/${code}` : '#';
-}
-
-// Key by YYYY-MM-DD (local)
-function dayKey(dateString) {
-  if (!dateString) return 'unknown';
+const dayKey = (dateString) => {
+  if (!dateString) return "unknown";
   const d = new Date(dateString);
   const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
   return `${yyyy}-${mm}-${dd}`;
-}
+};
 
-/* ============== page ============== */
-export default function Home({ groups, seriesByType, chapters = [] }) {
-  const [activeTab, setActiveTab] = useState('anime');
+/* ---------- page ---------- */
+export default function Home({ groups = [], seriesByType = {}, chapters = [] }) {
+  const [activeTab, setActiveTab] = useState("anime");
 
   // Group chapters by day (newest day first)
   const chaptersByDay = useMemo(() => {
@@ -47,10 +40,12 @@ export default function Home({ groups, seriesByType, chapters = [] }) {
       map[k].push(ch);
     });
     const keys = Object.keys(map).sort((a, b) =>
-      a === 'unknown' ? 1 : b === 'unknown' ? -1 : new Date(b) - new Date(a)
+      a === "unknown" ? 1 : b === "unknown" ? -1 : new Date(b) - new Date(a)
     );
     return { keys, map };
   }, [chapters]);
+
+  const mediaTabs = ["anime", "manga", "novel", "drama"];
 
   return (
     <Layout>
@@ -67,8 +62,8 @@ export default function Home({ groups, seriesByType, chapters = [] }) {
               <ul className="list-group list-group-flush">
                 {(groups || []).map((group) => (
                   <li key={group.id} className="list-group-item">
-                    <h6 className="fw-normal">
-                      <Link href={`/group/${group.slug}`}>{group.name}</Link>
+                    <h6 className="fw-normal mb-0">
+                      <Link href={`/group/${group.slug}`}>{group.name || group.title}</Link>
                     </h6>
                   </li>
                 ))}
@@ -82,10 +77,10 @@ export default function Home({ groups, seriesByType, chapters = [] }) {
               </SectionHeader>
 
               <ul className="nav nav-pills ou-pills-soft mb-3">
-                {['anime', 'manga', 'novel', 'drama'].map((type) => (
+                {mediaTabs.map((type) => (
                   <li key={type} className="nav-item me-2 mb-2">
                     <button
-                      className={`nav-link ${activeTab === type ? 'active' : ''}`}
+                      className={`nav-link ${activeTab === type ? "active" : ""}`}
                       onClick={() => setActiveTab(type)}
                     >
                       {type.charAt(0).toUpperCase() + type.slice(1)}
@@ -95,13 +90,13 @@ export default function Home({ groups, seriesByType, chapters = [] }) {
               </ul>
 
               <div className="tab-content">
-                {['anime', 'manga', 'novel', 'drama'].map((type) =>
+                {mediaTabs.map((type) =>
                   activeTab === type ? (
                     <div key={type} className="tab-pane show active">
                       <ul className="list-group list-group-flush">
                         {(seriesByType?.[type] || []).map((item) => (
                           <li key={item.id} className="list-group-item">
-                            <h6 className="fw-normal">
+                            <h6 className="fw-normal mb-0">
                               <Link href={`/series/${item.slug}`}>{item.title}</Link>
                             </h6>
                           </li>
@@ -116,7 +111,7 @@ export default function Home({ groups, seriesByType, chapters = [] }) {
         </div>
       </section>
 
-      {/* ========== Latest Chapters ========== */}
+      {/* ========== Latest Chapters (by day) ========== */}
       <section className="pt-0" id="latest-chapters">
         <div className="container">
           <div className="row">
@@ -134,68 +129,11 @@ export default function Home({ groups, seriesByType, chapters = [] }) {
                   return (
                     <div key={k} className="mb-4">
                       <h5 className="fw-semibold mb-2">
-                        {k === 'unknown' ? 'Unknown Date' : formatLongDate(anyDate)}
+                        {k === "unknown" ? "Unknown Date" : formatLongDate(anyDate)}
                       </h5>
 
-                      <div className="table-responsive">
-                        <table className="table table-striped align-middle mb-0 ou-latest-table">
-                          <thead>
-                            <tr>
-                              <th style={{ width: '48%' }}>Title</th>
-                              <th style={{ width: '22%' }}>Release</th>
-                              <th style={{ width: '30%' }}>Group</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {dayList.map((chapter) => {
-                              const series = chapter.series || chapter?.release?.series || null;
-                              const group = chapter.group || chapter?.release?.group || null;
-
-                              const titleText = series?.title || chapter.series_title || '—';
-                              const releaseText = chapter.title || chapter.chapter_number || '—';
-                              const hasExternal = !!chapter.url;
-
-                              return (
-                                <tr key={chapter.id}>
-                                  {/* Title -> series page */}
-                                  <td>
-                                    {series?.slug ? (
-                                      <Link href={`/series/${series.slug}`}>{titleText}</Link>
-                                    ) : (
-                                      titleText
-                                    )}
-                                  </td>
-
-                                  {/* Release -> extok hashed redirect (new tab) */}
-                                  <td>
-                                    {hasExternal ? (
-                                      <a
-                                        href={extokHref(chapter)}
-                                        target="_blank"
-                                        rel="noopener noreferrer nofollow"
-                                        className="text-decoration-underline"
-                                      >
-                                        {releaseText}
-                                      </a>
-                                    ) : (
-                                      releaseText
-                                    )}
-                                  </td>
-
-                                  {/* Group -> group page */}
-                                  <td>
-                                    {group?.slug ? (
-                                      <Link href={`/group/${group.slug}`}>{group.name}</Link>
-                                    ) : (
-                                      '—'
-                                    )}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                      {/* unified table used across the app */}
+                      <ChapterTable chapters={dayList} mode="home" showDate={false} />
                     </div>
                   );
                 })

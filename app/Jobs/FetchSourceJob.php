@@ -14,21 +14,27 @@ use App\Services\Feeds\TypeNormalizer;
 use App\Support\HttpThrottle;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class FetchSourceJob extends BaseMonitoredJob
 {
+    /** @var int */
     public $tries = 5;
-    public $backoff = [10, 30, 60, 120, 300]; // progressive
+
+    /** @var array<int,int> progressive backoff seconds */
+    public $backoff = [10, 30, 60, 120, 300];
 
     public function __construct(public FeedSource $source)
     {
         // Helpful metadata in the monitor row
-        $this->queueData([
-            'source_id' => $source->id,
-            'name'      => $source->name,
-            'kind'      => $source->kind,
-            'url'       => $source->url,
-        ]);
+        if (method_exists($this, 'queueData')) {
+            $this->queueData([
+                'source_id' => $source->id,
+                'name'      => $source->name,
+                'kind'      => $source->kind,
+                'url'       => $source->url,
+            ]);
+        }
     }
 
     public function getQueueMonitorName(): string
@@ -36,40 +42,59 @@ class FetchSourceJob extends BaseMonitoredJob
         return 'Fetch: ' . ($this->source->name ?? $this->source->url);
     }
 
-    public function handle(RssFetcher $rss, HtmlFetcher $html, TitleParser $parser, SeriesResolver $resolver, RuleEngine $rules)
-    {
-        $this->queueProgress(1);
+    public function handle(
+        RssFetcher $rss,
+        HtmlFetcher $html,
+        TitleParser $parser,
+        SeriesResolver $resolver,
+        RuleEngine $rules
+    ): void {
+        if (method_exists($this, 'queueProgress')) {
+            $this->queueProgress(1);
+        }
 
         $host = parse_url($this->source->url, PHP_URL_HOST) ?? 'unknown-host';
-        $rpm  = $this->source->rpm ?: 60; // default 60 rpm
+        $rpm  = (int) ($this->source->rpm ?: 60); // default 60 rpm
 
-        return HttpThrottle::forHost($host, $rpm, function () use ($rss,$html,$parser,$resolver,$rules) {
-            $this->queueProgress(10);
+        HttpThrottle::forHost($host, $rpm, function () use ($rss, $html, $parser, $resolver, $rules) {
+            if (method_exists($this, 'queueProgress')) {
+                $this->queueProgress(10);
+            }
 
             $items = match ($this->source->kind) {
                 'rss'  => $rss->fetch($this->source->url),
                 'html' => $html->fetch($this->source->url, $this->source->selector ?? 'article, .post, li'),
+                default => [], // be safe if misconfigured
             };
 
-            $this->queueData(['items_count' => count($items)]);
-            $this->queueProgress(30);
+            if (method_exists($this, 'queueData')) {
+                $this->queueData(['items_count' => count($items)]);
+            }
+            if (method_exists($this, 'queueProgress')) {
+                $this->queueProgress(30);
+            }
 
             $contentType = TypeNormalizer::normalize($this->source->content_type);
             $host  = parse_url($this->source->url, PHP_URL_HOST) ?: null;
-            $group = $host ? Group::firstOrCreate(['slug'=>str($host)->slug()], ['name'=>$host]) : null;
+            $group = $host ? Group::firstOrCreate(['slug' => str($host)->slug()], ['name' => $host]) : null;
 
-            $total   = max(1, count($items));
+            $total     = max(1, count($items));
             $processed = 0;
 
             foreach ($items as $it) {
                 $meta = $parser->parse($it['title'] ?? '');
-                $row  = ['title'=>$meta['label'] ?? $it['title'] ?? '', 'series'=>$meta['series'] ?? null];
+                $row  = [
+                    'title'  => $meta['label']  ?? ($it['title'] ?? ''),
+                    'series' => $meta['series'] ?? null,
+                ];
 
                 // apply rules; skip if excluded
                 $row = $rules->apply($this->source->rules, $row);
                 if ($row === null) {
                     $processed++;
-                    $this->queueProgress(30 + intval($processed / $total * 50)); // 30 → 80
+                    if (method_exists($this, 'queueProgress')) {
+                        $this->queueProgress(30 + (int) ($processed / $total * 50)); // 30 → 80
+                    }
                     continue;
                 }
 
@@ -77,7 +102,7 @@ class FetchSourceJob extends BaseMonitoredJob
                 $series = $resolver->resolve($row['series'], $contentType);
 
                 Release::firstOrCreate(
-                    ['feed_source_id'=>$this->source->id, 'url'=>$it['link']],
+                    ['feed_source_id' => $this->source->id, 'url' => $it['link']],
                     [
                         'series_id'     => $series?->id,
                         'group_id'      => $group?->id,
@@ -89,28 +114,42 @@ class FetchSourceJob extends BaseMonitoredJob
                 );
 
                 $processed++;
-                $this->queueProgress(30 + intval($processed / $total * 50)); // 30 → 80
+                if (method_exists($this, 'queueProgress')) {
+                    $this->queueProgress(30 + (int) ($processed / $total * 50)); // 30 → 80
+                }
             }
 
-            $this->source->update(['last_fetched_at'=>now()]);
-            $this->queueProgress(90);
+            $this->source->update(['last_fetched_at' => now()]);
+            if (method_exists($this, 'queueProgress')) {
+                $this->queueProgress(90);
+            }
 
             // enqueue backfill if enabled and HTML
             if ($this->source->backfill && $this->source->kind === 'html') {
                 dispatch(new BackfillSourceJob($this->source, 2))->onQueue($this->queue ?? null);
             }
 
-            $this->queueProgress(100);
+            if (method_exists($this, 'queueProgress')) {
+                $this->queueProgress(100);
+            }
         });
     }
 
-    public function failed(\Throwable $e): void
+    public function failed(Throwable $e): void
     {
-        $this->queueFailed($e);
+        // Call the monitor hook only if your BaseMonitoredJob actually provides it
+        if (is_callable([$this, 'queueFailed'])) {
+            try {
+                call_user_func([$this, 'queueFailed'], $e);
+            } catch (Throwable $ignore) {}
+        }
+
         Log::error('FetchSourceJob failed', [
-            'source_id' => $this->source->id,
-            'url'       => $this->source->url,
-            'error'     => $e->getMessage()
+            'source_id' => $this->source->id ?? null,
+            'url'       => $this->source->url ?? null,
+            'attempts'  => method_exists($this, 'attempts') ? $this->attempts() : null,
+            'job_id'    => optional($this->job)->getJobId(),
+            'error'     => $e->getMessage(),
         ]);
     }
 }

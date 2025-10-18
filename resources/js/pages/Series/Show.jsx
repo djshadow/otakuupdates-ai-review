@@ -223,7 +223,7 @@ export default function SeriesShow() {
 
               {activeTab === 'chap' && (
                 <div className="tab-pane fade show active">
-                  <ChapterTable chapters={currentChapters} mode="series" />
+                  <ChapterTable chapters={currentChapters} mode="series" compact />
                   {totalPages > 1 && (
                     <div className="d-flex justify-content-center align-items-center mt-3">
                       <button

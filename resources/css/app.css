@@ -1,5 +1,7 @@
 :root {
     --bs-mode: #ffffff; /* default background (light mode) */
+    --bs-link-decoration: none;
+    --bs-link-hover-decoration: none;
   }
   
   .dark-mode {
@@ -23,9 +25,11 @@ section {
 
 a {
   color: #0796e8!important;
+  text-decoration: var(--bs-link-decoration);
 }
 a:hover {
   color: #f20db0!important;
+  text-decoration: var(--bs-link-hover-decoration);
 }
 
 @media (min-width: 1200px){

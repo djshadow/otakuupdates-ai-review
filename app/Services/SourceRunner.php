@@ -904,8 +904,13 @@ class SourceRunner
         $renderJs = (bool) data_get($rules, 'render_js', false);
 
         $fetch = app(\App\Services\HtmlFetcher::class)->fetch($url, [
-            'render_js' => $renderJs,
-            'timeout'   => 25,
+            'render_js'         => $renderJs,
+            'timeout'           => (int) data_get($rules, 'timeout', 25),
+            // NEW: pass-through to the renderer
+            'wait_for'          => (string) data_get($rules, 'wait_for_selector', ''),
+            'wait_timeout_ms'   => (int) data_get($rules, 'wait_for_timeout', 10000),
+            'page_js'           => (string) data_get($rules, 'page_js', ''),    // the helper
+            'dismiss_popups'    => (bool)  data_get($rules, 'dismiss_popups', true), // use built-in default
         ]);
 
         if (!($fetch['ok'] ?? false) || !($fetch['html'] ?? null)) {

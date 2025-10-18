@@ -3,76 +3,104 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 class HtmlFetcher
 {
+    /**
+     * Fetch HTML for a URL.
+     *
+     * Options:
+     *  - render_js (bool) : use renderer
+     *  - preview   (bool) : lightweight admin preview (blocks heavy assets)
+     *  - timeout   (int)  : seconds (8..90)
+     *  - wait_for  (string) CSS selector to await (renderer)
+     *  - wait_timeout (int) ms for wait_for (renderer)
+     *  - page_js   (string) JS function body `(function(){ ... })` to run (renderer)
+     *  - dismiss_popups (bool) default true
+     */
     public function fetch(string $url, array $opts = []): array
     {
-        $render      = (bool)($opts['render_js'] ?? false);
-        $preview     = (bool)($opts['preview']   ?? false); // set true for the UI preview/test calls
-        $timeoutSec  = (int)($opts['timeout']    ?? 25);
-        $ua          = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+        $render     = (bool)($opts['render_js'] ?? false);
+        $preview    = (bool)($opts['preview']   ?? false);
+        $timeoutSec = (int) ($opts['timeout']   ?? 25);
+        $timeoutSec = max(8, min(90, $timeoutSec));
 
-        // 1) Try local puppeteer render API
+        $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+        // 1) Playwright renderer
         if ($render && ($api = env('RENDERER_URL'))) {
             try {
                 $payload = [
-                    'url'                => $url,
-                    'timeout'            => $timeoutSec * 1000,
-                    'userAgent'          => $ua,
-                    'acceptLanguage'     => 'en-US,en;q=0.9',
-                    'clickConsent'       => true,
-                    'challengeTimeoutMs' => min($preview ? 8000 : 30000, $timeoutSec * 1000),
-                    'referer'            => $this->guessReferer($url),
-                    'retryOn403'         => true,
+                    'url'             => $url,
+                    'timeout'         => $timeoutSec * 1000,
+                    'referer'         => $this->guessReferer($url),
+                    'headers'         => ['Accept-Language' => 'en-US,en;q=0.9'],
+                    'preview'         => $preview,
+                    'blockAssets'     => $preview ? true : false,
+                    'waitFor'         => (string)($opts['wait_for'] ?? ''),
+                    'waitForTimeout'  => (int)   ($opts['wait_timeout'] ?? ($opts['wait_timeout_ms'] ?? 10000)),
+                    'pageJs'          => (string)($opts['page_js'] ?? ''),
+                    'dismissPopups'   => array_key_exists('dismiss_popups', $opts) ? (bool)$opts['dismiss_popups'] : true,
                 ];
 
-                if ($preview) {
-                    // fast path for preview/test in the admin UI
-                    $payload += [
-                        'fastMode'    => true,
-                        'reuse'       => true,                        // reuse page per origin (faster subsequent loads)
-                        'blockAssets' => ['image','media','font'],     // cut weight for quick DOM
-                    ];
-                }
+                $res = Http::timeout($timeoutSec)
+                    ->acceptJson()
+                    ->post(rtrim($api, '/').'/render', $payload);
 
-                $res = Http::timeout($timeoutSec)->post(rtrim($api, '/').'/render', $payload);
-
-                // Success path
                 if ($res->ok() && ($res->json('ok') === true)) {
                     return [
                         'ok'       => true,
                         'html'     => (string) ($res->json('html') ?? ''),
                         'status'   => (int) ($res->json('status') ?? 200),
                         'rendered' => true,
+                        'final'    => $res->json('finalUrl') ?? null,
+                        'logs'     => $res->json('logs') ?? [],
                     ];
                 }
 
-                // Renderer explicitly reported captcha/anti-bot
-                if ($res->status() === 403 && $res->json('captcha') === true) {
+                // If preview attempt failed with 403/captcha, retry once full-fat
+                $statusBody = (int) ($res->json('status') ?? $res->status());
+                $captcha = (bool) ($res->json('captcha') ?? false);
+                if (($preview && ($statusBody === 403 || $captcha))) {
+                    $payload['preview'] = false;
+                    $payload['blockAssets'] = false;
+                    $res2 = Http::timeout(min($timeoutSec + 10, 90))
+                        ->acceptJson()
+                        ->post(rtrim($api, '/').'/render', $payload);
+
+                    if ($res2->ok() && ($res2->json('ok') === true)) {
+                        return [
+                            'ok'       => true,
+                            'html'     => (string) ($res2->json('html') ?? ''),
+                            'status'   => (int) ($res2->json('status') ?? 200),
+                            'rendered' => true,
+                            'final'    => $res2->json('finalUrl') ?? null,
+                            'logs'     => $res2->json('logs') ?? [],
+                        ];
+                    }
+
                     return [
                         'ok'     => false,
-                        'status' => 403,
-                        'error'  => 'Captcha/anti-bot challenge ('.$res->json('kind', 'unknown').')',
-                        'logs'   => $res->json('logs') ?? [],
+                        'status' => (int) ($res2->json('status') ?? $res2->status()),
+                        'error'  => 'Renderer 403 / captcha',
+                        'logs'   => $res2->json('logs') ?? [],
                     ];
                 }
 
-                // Any other renderer error — propagate status + some logs
-                $bodyStatus = (int) ($res->json('status') ?? $res->status());
                 return [
                     'ok'     => false,
-                    'status' => $bodyStatus ?: $res->status(),
-                    'error'  => 'Renderer '.$res->status().' (downstream)',
+                    'status' => $statusBody ?: $res->status(),
+                    'error'  => 'Renderer error',
                     'logs'   => $res->json('logs') ?? [],
                 ];
             } catch (\Throwable $e) {
-                // renderer unreachable / timeout — fall through
-                report($e);
+                Log::warning('HtmlFetcher: renderer unreachable, falling back', ['url' => $url, 'err' => $e->getMessage()]);
+                // fall through
             }
         }
 
-        // 2) Try Browsershot (if installed)
+        // 2) Browsershot fallback (if installed)
         if ($render) {
             try {
                 if (class_exists(\Spatie\Browsershot\Browsershot::class)) {
@@ -81,16 +109,18 @@ class HtmlFetcher
                         return ['ok'=>true, 'html'=>$html, 'status'=>200, 'rendered'=>true];
                     }
                 }
-            } catch (\Throwable $e) { report($e); }
+            } catch (\Throwable $e) {
+                Log::warning('HtmlFetcher: Browsershot failed', ['url'=>$url, 'err'=>$e->getMessage()]);
+            }
         }
 
-        // 3) Plain HTTP fallback
+        // 3) Plain HTTP
         try {
             $res = Http::withHeaders([
                     'User-Agent'      => $ua,
                     'Accept'          => 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
                     'Accept-Language' => 'en-US,en;q=0.9',
-                    'Referer'         => $this->originOf($url) ?? 'https://google.com/',
+                    'Referer'         => $this->originOf($url) ?? 'https://www.google.com/',
                 ])
                 ->timeout($timeoutSec)
                 ->retry(1, 300)
