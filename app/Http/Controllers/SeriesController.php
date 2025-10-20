@@ -24,20 +24,37 @@ class SeriesController extends Controller
                 'created_at','updated_at',
             ])
             ->with(['genres:id,name,slug', 'tags:id,name,slug'])
-            ->withAvg('reviews', 'rating')
+            ->withAvg('reviews', 'rating')     // alias: reviews_avg_rating
             ->withCount(['chapters','readers','reviews']);
 
-        // -------------------------------
-        // Title / "contains"
-        // -------------------------------
-        $title = trim((string)($request->query('title') ?? $request->query('contains') ?? ''));
+        /* -------------------------------
+         * Title / Contains
+         * ------------------------------- */
+        $title = trim((string)($request->query('title') ?? $request->query('q') ?? $request->query('contains') ?? ''));
         if ($title !== '') {
             $q->where('title', 'like', "%{$title}%");
         }
 
-        // -------------------------------
-        // TYPE: multi-select (?types=a,b,...) + compat (?type= / ?st=)
-        // -------------------------------
+        /* -------------------------------
+         * Letter filter (?letter=A or ?letter=0-9)
+         * ------------------------------- */
+        $letter = strtoupper((string) $request->query('letter', ''));
+        if ($letter !== '') {
+            if ($letter === '0-9') {
+                // portable numeric start without REGEXP
+                $q->where(function ($w) {
+                    foreach (range(0, 9) as $d) {
+                        $w->orWhere('title', 'like', "{$d}%");
+                    }
+                });
+            } else {
+                $q->where('title', 'like', "{$letter}%");
+            }
+        }
+
+        /* -------------------------------
+         * TYPE: multi-select (?types=a,b,...) + compat (?type= / ?st=)
+         * ------------------------------- */
         $typesCsv = (string)($request->query('types') ?? '');
         $types = array_values(array_filter(array_map(
             fn ($t) => \App\Models\Series::normalizeType($t),
@@ -46,26 +63,24 @@ class SeriesController extends Controller
         $singleType = \App\Models\Series::normalizeType(
             $request->query('type') ?? $request->query('st')
         );
-
         if ($types) {
             $q->whereIn('type', $types);
         } elseif ($singleType) {
             $q->where('type', $singleType);
         }
 
-        // -------------------------------
-        // LANGUAGE: multi-select (?languages=JP,KR,EN)
-        // -------------------------------
+        /* -------------------------------
+         * LANGUAGE (?languages=JP,KR,EN)
+         * ------------------------------- */
         $languagesCsv = (string)($request->query('languages') ?? $request->query('language') ?? '');
         $languages = array_values(array_filter(array_map('trim', explode(',', $languagesCsv))));
         if ($languages) {
             $q->whereIn('language', $languages);
         }
 
-        // -------------------------------
-        // GENRES: tri-state include/exclude + AND/OR
-        // Accept both: genres_logic|genre_mode, genres_inc|genres_include, genres_exc|genres_exclude
-        // -------------------------------
+        /* -------------------------------
+         * GENRES include/exclude + AND/OR
+         * ------------------------------- */
         $genresLogic = strtolower((string)($request->query('genres_logic') ?? $request->query('genre_mode') ?? 'and'));
         $genresInc   = array_values(array_filter(array_map('trim', explode(',', (string)(
             $request->query('genres_inc') ?? $request->query('genres_include') ?? ''
@@ -73,7 +88,6 @@ class SeriesController extends Controller
         $genresExc   = array_values(array_filter(array_map('trim', explode(',', (string)(
             $request->query('genres_exc') ?? $request->query('genres_exclude') ?? ''
         )))));
-
         if ($genresInc) {
             if ($genresLogic === 'and') {
                 foreach ($genresInc as $slug) {
@@ -87,9 +101,9 @@ class SeriesController extends Controller
             $q->whereDoesntHave('genres', fn($sub) => $sub->whereIn('genres.slug', $genresExc));
         }
 
-        // -------------------------------
-        // TAGS: tri-state include/exclude + AND/OR (same dual-key support)
-        // -------------------------------
+        /* -------------------------------
+         * TAGS include/exclude + AND/OR
+         * ------------------------------- */
         $tagsLogic = strtolower((string)($request->query('tags_logic') ?? $request->query('tag_mode') ?? 'or'));
         $tagsInc   = array_values(array_filter(array_map('trim', explode(',', (string)(
             $request->query('tags_inc') ?? $request->query('tags_include') ?? ''
@@ -97,7 +111,6 @@ class SeriesController extends Controller
         $tagsExc   = array_values(array_filter(array_map('trim', explode(',', (string)(
             $request->query('tags_exc') ?? $request->query('tags_exclude') ?? ''
         )))));
-
         if ($tagsInc) {
             if ($tagsLogic === 'and') {
                 foreach ($tagsInc as $slug) {
@@ -111,15 +124,28 @@ class SeriesController extends Controller
             $q->whereDoesntHave('tags', fn($sub) => $sub->whereIn('tags.slug', $tagsExc));
         }
 
-        // -------------------------------
-        // SORT: NU-style keys + previous names
-        // -------------------------------
-        $order = strtolower((string)($request->query('order') ?? $request->query('dir') ?? 'desc'));
-        $order = $order === 'asc' ? 'asc' : 'desc';
-
-        $sortKey = (string)($request->query('sort') ?? 'sdate'); // NU default "last updated"
-        $map = [
-            // NU-style keys
+        /* -------------------------------
+         * SORT: accept both UI (sort_by/sort_dir) and NU (sort/dir|order)
+         * ------------------------------- */
+        $uiToCols = [
+            'last_updated' => ['updated_at', null],
+            'title'        => ['title', null],
+            'rating'       => ['reviews_avg_rating', 'title'],
+            'chapters'     => ['chapters_count', 'title'],
+            'readers'      => ['readers_count', 'title'],
+            'reviews'      => ['reviews_count', 'title'],
+            'created'      => ['created_at', null],
+        ];
+        $uiToNu = [
+            'last_updated' => 'sdate',
+            'title'        => 'title',
+            'rating'       => 'rate',
+            'chapters'     => 'ch',
+            'readers'      => 'readers',
+            'reviews'      => 'reviews',
+            'created'      => 'cdate',
+        ];
+        $nuToCols = [
             'sdate'   => ['updated_at', null],
             'title'   => ['title', null],
             'rate'    => ['reviews_avg_rating', 'title'],
@@ -127,22 +153,42 @@ class SeriesController extends Controller
             'readers' => ['readers_count', 'title'],
             'reviews' => ['reviews_count', 'title'],
             'cdate'   => ['created_at', null],
-            // Back-compat
+            // back-compat
             'updated' => ['updated_at', null],
             'rating'  => ['reviews_avg_rating', 'title'],
         ];
-        if (!isset($map[$sortKey])) {
-            $sortKey = 'sdate';
+        $nuToUi = array_flip($uiToNu);
+
+        // direction: prefer UI key, then NU keys
+        $dirFromUi = strtolower((string)$request->query('sort_dir', ''));
+        $dirFromNu = strtolower((string)($request->query('order') ?? $request->query('dir') ?? ''));
+        $order = in_array($dirFromUi, ['asc','desc'], true)
+            ? $dirFromUi
+            : (in_array($dirFromNu, ['asc','desc'], true) ? $dirFromNu : 'desc');
+
+        // key: prefer UI key, then NU key
+        $uiKey = (string)$request->query('sort_by', '');
+        $nuKey = (string)$request->query('sort', '');
+
+        if ($uiKey !== '' && isset($uiToCols[$uiKey])) {
+            [$primaryCol, $secondaryCol] = $uiToCols[$uiKey];
+            $chosenUi = $uiKey;
+            $chosenNu = $uiToNu[$uiKey];
+        } else {
+            $nuKey = isset($nuToCols[$nuKey]) ? $nuKey : 'sdate';
+            [$primaryCol, $secondaryCol] = $nuToCols[$nuKey];
+            $chosenNu = $nuKey;
+            $chosenUi = $nuToUi[$nuKey] ?? 'last_updated';
         }
-        [$primaryCol, $secondaryCol] = $map[$sortKey];
+
         $q->orderBy($primaryCol, $order);
         if ($secondaryCol) {
             $q->orderBy($secondaryCol, 'asc');
         }
 
-        // -------------------------------
-        // Build result
-        // -------------------------------
+        /* -------------------------------
+         * Build result
+         * ------------------------------- */
         $seriesList = $q->paginate(30)->withQueryString();
         $seriesList->getCollection()->each(fn($s) => $s->append('image_url'));
 
@@ -164,12 +210,17 @@ class SeriesController extends Controller
             ['label' => 'Created',      'value' => 'created',      'nu' => 'cdate'],
         ];
 
+        // A-Z + 0-9 for the UI letters bar
+        $letters = array_merge(range('A','Z'), ['0-9']);
+
         return Inertia::render('Series/Finder', [
             'seriesList' => $seriesList,
             'filters'    => [
                 'title'        => $title,
+                'q'            => $title,
+                'letter'       => $letter,
                 'types'        => implode(',', $types),
-                'type'         => $singleType, // compat for older UI
+                'type'         => $singleType,
                 'languages'    => implode(',', $languages),
                 'genres_logic' => $genresLogic,
                 'genres_inc'   => implode(',', $genresInc),
@@ -177,8 +228,12 @@ class SeriesController extends Controller
                 'tags_logic'   => $tagsLogic,
                 'tags_inc'     => implode(',', $tagsInc),
                 'tags_exc'     => implode(',', $tagsExc),
-                'sort'         => $sortKey,
+
+                // expose BOTH styles so the client can initialize either way
+                'sort'         => $chosenNu,
                 'dir'          => $order,
+                'sort_by'      => $chosenUi,
+                'sort_dir'     => $order,
             ],
             'genres'     => $genreOptions,
             'tags'       => $tagOptions,
@@ -186,6 +241,7 @@ class SeriesController extends Controller
             'types'      => \App\Models\Series::TYPES,
             'languages'  => $languageOptions,
             'sortables'  => array_map(fn ($s) => ['label' => $s['label'], 'value' => $s['value']], $sortables),
+            'letters'    => $letters,
         ]);
     }
 
@@ -289,8 +345,9 @@ class SeriesController extends Controller
 
         $userPivotStatus = null;
         if (Auth::check()) {
-            $pivot = Auth::user()->readingLists()->where('series_id', $series->id)->first();
-            if ($pivot) {
+            // Use the Series->readers() relation to find the current user's pivot row
+            $pivot = $series->readers()->where('user_id', Auth::id())->first();
+            if ($pivot && isset($pivot->pivot)) {
                 $userPivotStatus = $pivot->pivot->status;
             }
         }

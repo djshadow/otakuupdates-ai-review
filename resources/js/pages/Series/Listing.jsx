@@ -1,24 +1,87 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Head, Link, router } from '@inertiajs/react';
 import Layout from '@/Layouts/Layout';
 
-const Badge = ({children}) => <span className="badge bg-secondary me-1 mb-1">{children}</span>;
+const Badge = ({ children }) => (
+  <span className="badge bg-secondary me-1 mb-1">{children}</span>
+);
+
+function toLabelish(s) {
+  if (!s) return '';
+  return String(s)
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase());
+}
 
 export default function Listing({ seriesList, filters, types, letters, sortables }) {
   const list  = seriesList?.data ?? [];
   const links = seriesList?.links ?? [];
 
-  const [q, setQ]             = useState(filters?.title || filters?.q || '');
-  const [type, setType]       = useState(filters?.type || '');
-  const [letter, setLetter]   = useState(filters?.letter || '');
-  const [sortBy, setSortBy]   = useState(filters?.sort_by || 'last_updated');
-  const [sortDir, setSortDir] = useState(filters?.sort_dir || 'desc');
+  // derive sort options robustly
+  const sortOptions = React.useMemo(() => {
+    if (Array.isArray(sortables)) {
+      // could be ["title","last_updated"] or [{value,label}]
+      if (sortables.length && typeof sortables[0] === 'object') {
+        return sortables.map(o => ({ value: o.value, label: o.label ?? toLabelish(o.value) }));
+      }
+      return sortables.map(v => ({ value: v, label: toLabelish(v) }));
+    }
+    if (sortables && typeof sortables === 'object') {
+      return Object.entries(sortables).map(([value, label]) => ({ value, label: label ?? toLabelish(value) }));
+    }
+    // safe defaults aligned to controller keys
+    return [
+      { value: 'last_updated', label: 'Last Updated' },
+      { value: 'title',        label: 'Title' },
+      { value: 'rating',       label: 'Rating' },
+      { value: 'chapters',     label: 'Chapters' },
+      { value: 'readers',      label: 'Readers' },
+      { value: 'reviews',      label: 'Reviews' },
+      { value: 'created',      label: 'Created' },
+    ];
+  }, [sortables]);
+
+  const [q, setQ]             = React.useState(filters?.title ?? filters?.q ?? '');
+  const [type, setType]       = React.useState(filters?.type ?? '');
+  const [letter, setLetter]   = React.useState(filters?.letter ?? '');
+  const [sortBy, setSortBy]   = React.useState(filters?.sort_by ?? (sortOptions[0]?.value ?? 'last_updated'));
+  const [sortDir, setSortDir] = React.useState(filters?.sort_dir ?? 'desc');
+
+  const apply = React.useCallback((patch = {}) => {
+    const payload = {
+      // send both UI and NU params for perfect back-compat
+      q,
+      title: q,
+      type,
+      letter,
+      sort_by: sortBy,
+      sort_dir: sortDir,
+      // NU-style equivalents
+      sort: filters?.sort ?? undefined, // will be normalized by controller if provided
+      order: sortDir,
+      dir: sortDir,
+      ...patch,
+    };
+    router.get(
+      route('series.listing'),
+      payload,
+      { preserveScroll: true, preserveState: true, replace: true }
+    );
+  }, [q, type, letter, sortBy, sortDir, filters?.sort]);
 
   const submit = (e) => {
     e?.preventDefault?.();
-    router.get(route('series.listing'), { title: q, type, letter, sort_by: sortBy, sort_dir: sortDir }, { preserveScroll:true });
+    apply(); // uses current state
   };
-  const clear = () => router.get(route('series.listing'));
+
+  const clear = () => {
+    setQ('');
+    setType('');
+    setLetter('');
+    setSortBy(sortOptions[0]?.value ?? 'last_updated');
+    setSortDir('desc');
+    router.get(route('series.listing'), {}, { preserveScroll: true, preserveState: false, replace: true });
+  };
 
   return (
     <Layout title="Series Listing">
@@ -33,22 +96,45 @@ export default function Listing({ seriesList, filters, types, letters, sortables
                 <label className="form-label">Search Title</label>
                 <input className="form-control" value={q} onChange={e=>setQ(e.target.value)} />
               </div>
+
               <div className="col-md-3">
                 <label className="form-label">Type</label>
-                <select className="form-select" value={type} onChange={e=>setType(e.target.value)}>
+                <select
+                  className="form-select"
+                  value={type}
+                  onChange={e => { setType(e.target.value); }}
+                >
                   <option value="">All</option>
                   {(types ?? []).map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
+
               <div className="col-md-3">
                 <label className="form-label">Sort By</label>
-                <select className="form-select" value={sortBy} onChange={e=>setSortBy(e.target.value)}>
-                  {(sortables ?? []).map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                <select
+                  className="form-select"
+                  value={sortBy}
+                  onChange={e => {
+                    const next = e.target.value;
+                    setSortBy(next);
+                    apply({ sort_by: next, sort: undefined }); // let server map UI key; clear NU override
+                  }}
+                >
+                  {sortOptions.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
                 </select>
               </div>
+
               <div className="col-md-2">
                 <label className="form-label">Order</label>
-                <select className="form-select" value={sortDir} onChange={e=>setSortDir(e.target.value)}>
+                <select
+                  className="form-select"
+                  value={sortDir}
+                  onChange={e => {
+                    const next = e.target.value;
+                    setSortDir(next);
+                    apply({ sort_dir: next, order: next, dir: next });
+                  }}
+                >
                   <option value="desc">Descending</option>
                   <option value="asc">Ascending</option>
                 </select>
@@ -58,15 +144,20 @@ export default function Listing({ seriesList, filters, types, letters, sortables
             {/* letters */}
             <div className="mt-3">
               {(letters ?? []).map(L => {
-                const active = (letter || '') === String(L);
+                const Ls = String(L);
+                const active = (letter || '') === Ls;
                 return (
                   <button
-                    key={L}
+                    key={Ls}
                     type="button"
                     className={`btn btn-sm me-1 mb-1 ${active ? 'btn-primary' : 'btn-outline-secondary'}`}
-                    onClick={() => { setLetter(active ? '' : String(L)); submit(); }}
+                    onClick={() => {
+                      const next = active ? '' : Ls;
+                      setLetter(next);
+                      apply({ letter: next });
+                    }}
                   >
-                    {L}
+                    {Ls}
                   </button>
                 );
               })}
